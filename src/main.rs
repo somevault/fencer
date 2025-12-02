@@ -1,3 +1,6 @@
+use std::fs;
+
+use aes_gcm::{Aes256Gcm, Key, KeyInit, aead::Aead};
 use argon2::{Argon2, Params};
 use clap::{Parser, Subcommand};
 use rand_core::{OsRng, TryRngCore};
@@ -79,16 +82,26 @@ fn main() {
             input_file, output_file, force, password, salt_length,
             memory_cost, time_cost, lanes, key_length
         } => {
+            let file_content = fs::read_to_string(input_file).expect("Input file can't be read");
+
             let custom = gen_argon2id_instance(memory_cost, time_cost, lanes, key_length);
         
-            let mut output_key_material = [0u8; 128];
+            let mut aes_key = [0u8; 32];
             let mut salt: Vec<u8> = vec![0; salt_length.into()];
             OsRng.try_fill_bytes(&mut salt).expect("Failed to generate random salt for Argon2id");
             println!("Salt: {:?}", salt);
 
-            custom.hash_password_into(password.as_bytes(), &salt, &mut output_key_material).expect("Error deriving key");
+            custom.hash_password_into(password.as_bytes(), &salt, &mut aes_key).expect("Error deriving key");
 
-            println!("Generated key. Data {:?}", output_key_material);
+            println!("Generated key. Data {:?}", aes_key);
+
+            let mut nonce = [0; 12];
+            OsRng.try_fill_bytes(&mut nonce).expect("Failed to generate random nonce for AES-GCM");
+
+            let instance = Aes256Gcm::new(&aes_key.into());
+            let ciphertext = instance.encrypt(&nonce.into(), file_content.as_bytes())
+                .expect("Could not generate ciphertext");
+            println!("Generated ciphertext. Data: {:?}", ciphertext);
         },
 
         Commands::Decrypt { input_file, output_file, force, password } => {
