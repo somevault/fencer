@@ -1,9 +1,9 @@
 # rust_file_encryptor
 
-## Package structure
+## Packet structure
 Size (bytes) | What
 --- | ---
-1 | Format number
+2 | Format number
 1 | Argon salt length (bytes)
 4 | Argon memory cost
 4 | Argon time cost / iterations

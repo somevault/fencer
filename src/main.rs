@@ -1,6 +1,6 @@
-use std::fs;
+use std::{fs::{self, File}, io::Read, mem};
 
-use aes_gcm::{Aes256Gcm, Key, KeyInit, aead::Aead};
+use aes_gcm::{Aes256Gcm, KeyInit, aead::AeadMutInPlace};
 use argon2::{Argon2, Params};
 use clap::{Parser, Subcommand};
 use rand_core::{OsRng, TryRngCore};
@@ -70,6 +70,33 @@ enum Commands {
     },
 }
 
+struct IndexProvider {
+    salt_length: u8,
+    input_size: usize
+}
+#[allow(dead_code)]
+impl IndexProvider { // Refer to README for packet structure
+    const fn get_format_start_index(&self) -> usize {0}
+    const fn get_format_end_index(&self) -> usize {Self::get_format_start_index(&self) + 2}
+    const fn get_salt_length_start_index(&self) -> usize {Self::get_format_end_index(&self)}
+    const fn get_salt_length_end_index(&self) -> usize {Self::get_salt_length_start_index(&self) + 1}
+    const fn get_m_cost_start_index(&self) -> usize {Self::get_salt_length_end_index(&self)}
+    const fn get_m_cost_end_index(&self) -> usize {Self::get_m_cost_start_index(&self) + 4}
+    const fn get_t_cost_start_index(&self) -> usize {Self::get_m_cost_end_index(&self)}
+    const fn get_t_cost_end_index(&self) -> usize {Self::get_t_cost_start_index(&self) + 4}
+    const fn get_p_cost_start_index(&self) -> usize {Self::get_t_cost_end_index(&self)}
+    const fn get_p_cost_end_index(&self) -> usize {Self::get_p_cost_start_index(&self) + 4}
+    const fn get_salt_start_index(&self) -> usize {Self::get_p_cost_end_index(&self)}
+    const fn get_salt_end_index(&self) -> usize {Self::get_salt_start_index(&self) + self.salt_length as usize}
+    const fn get_nonce_start_index(&self) -> usize {Self::get_salt_end_index(&self)}
+    const fn get_nonce_end_index(&self) -> usize {Self::get_nonce_start_index(&self) + 12}
+    const fn get_content_start_index(&self) -> usize {Self::get_nonce_end_index(&self)}
+    const fn get_content_end_index(&self) -> usize {Self::get_content_start_index(&self) + self.input_size}
+    const fn get_auth_tag_start_index(&self) -> usize {Self::get_content_end_index(&self)}
+    const fn get_auth_tag_end_index(&self) -> usize {Self::get_auth_tag_start_index(&self) + 16}
+    const fn get_whole_size(&self) -> usize {Self::get_auth_tag_end_index(&self)}
+}
+
 fn main() {
     let args = Args::parse();
 
@@ -95,28 +122,51 @@ fn main() {
                 return;
             }
 
-            let file_content = fs::read_to_string(input_file).expect("Input file can't be read");
+            let input_size = std::fs::metadata(&input_file).expect("Could not read size of input file").len() as usize;
+            println!("Size of input file: {}", input_size);
+
+            let provider = IndexProvider { salt_length, input_size };
+
+            let mut buffer: Vec<u8> = Vec::with_capacity(provider.get_whole_size());
+            unsafe { buffer.set_len(provider.get_whole_size()); } // Avoids unnecessary overwrite
+
+            // TODO: Write metadata to buffer
+
+            let mut file_stream = File::open(input_file).expect("File could not be opened");
+            file_stream.read_exact(&mut buffer[provider.get_content_start_index() .. provider.get_content_end_index()]).expect("Error reading from input file");
 
             let custom = gen_argon2id_instance(memory_cost, time_cost, lanes, Some(32));
-        
-            let mut aes_key = [0u8; 32];
-            let mut salt: Vec<u8> = vec![0; salt_length.into()];
-            OsRng.try_fill_bytes(&mut salt).expect("Failed to generate random salt for Argon2id");
-            println!("Salt: {:?}", salt);
+            let mut argon_output = [0u8; 32];
+            gen_key_from_argon2id_with_random_salt(
+                &custom, password.as_bytes(),
+                &mut buffer[provider.get_salt_start_index() .. provider.get_salt_end_index()],
+                &mut argon_output
+            );
 
-            custom.hash_password_into(password.as_bytes(), &salt, &mut aes_key).expect("Error deriving key");
-
-            println!("Generated key. Data {:?}", aes_key);
-
-            let mut nonce = [0; 12];
+            let (first_buffer_part, last_buffer_part) = buffer.split_at_mut(provider.get_content_start_index());
+            let mut nonce = &mut first_buffer_part[provider.get_nonce_start_index() .. provider.get_nonce_end_index()];
             OsRng.try_fill_bytes(&mut nonce).expect("Failed to generate random nonce for AES-GCM");
 
-            let instance = Aes256Gcm::new(&aes_key.into());
-            let ciphertext = instance.encrypt(&nonce.into(), file_content.as_bytes())
-                .expect("Could not generate ciphertext");
-            println!("Generated ciphertext. Data: {:?}", ciphertext);
+            let mut content_vec = unsafe {
+                // There are a few things that need to be made sure for this to work.
+                    // - content_vec must be manually dropped, since it owns memory that is already owned by buffer.
+                    // - content_vec must never have its capacity increased, as that would necessitate a reallocation,
+                    //   thus freeing memory that is still owned by buffer.
+                    //   The capacity must always be sufficient to hold the entire ciphertext generated by Aes256Gcm::encrypt_in_place().
+                    // - Conversely, the capacity of content_vec must not be so large that parts of it lie outside of memory area also owned by buffer,
+                    //   as that would result in a buffer overflow.
+                // All in all, this code's safety rests on the assumption that the authentication tag generated by
+                //   Aes256Gcm is always 16 bytes long, and that encrypt_in_place() does not try to reallocate the vector.
+                Vec::from_raw_parts(last_buffer_part.as_mut_ptr(), input_size, input_size + 16)
+            };
 
-            fs::write(output_file.unwrap(), ciphertext).expect("Could not write to file");
+            Aes256Gcm::new(&argon_output.into()).encrypt_in_place(
+                (&*nonce).into(), &[0; 0], &mut content_vec
+            ).expect("Failed to encrypt data");
+
+            let _ = mem::ManuallyDrop::new(content_vec);
+
+            fs::write(output_file.unwrap(), buffer).expect("Could not write to file");
         },
 
         Commands::Decrypt { input_file, output_file, force, password } => {
@@ -146,4 +196,12 @@ fn gen_argon2id_instance<'key>(m_cost: Option<u32>, t_cost: Option<u32>, p_cost:
     println!("Block count / number of blocks required: {}", params.block_count());
 
     custom
+}
+
+fn gen_key_from_argon2id_with_random_salt(instance: &Argon2, key: &[u8], salt_buf: &mut [u8], output_buf: &mut [u8]) {
+    OsRng.try_fill_bytes(salt_buf).expect("Failed to generate random salt for Argon2id");
+    println!("Salt: {:?}", salt_buf);
+
+    instance.hash_password_into(key, salt_buf, output_buf).expect("Error deriving key");
+    println!("Generated key. Data {:?}", output_buf);
 }
