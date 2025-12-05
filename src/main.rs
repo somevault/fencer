@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Read, mem};
+use std::{fs::{self, File}, io::{Read, Write}, mem};
 
 use aes_gcm::{Aes256Gcm, KeyInit, aead::AeadMutInPlace};
 use argon2::{Argon2, Params};
@@ -130,12 +130,14 @@ fn main() {
             let mut buffer: Vec<u8> = Vec::with_capacity(provider.get_whole_size());
             unsafe { buffer.set_len(provider.get_whole_size()); } // Avoids unnecessary overwrite
 
-            // TODO: Write metadata to buffer
-
             let mut file_stream = File::open(input_file).expect("File could not be opened");
-            file_stream.read_exact(&mut buffer[provider.get_content_start_index() .. provider.get_content_end_index()]).expect("Error reading from input file");
+            file_stream.read_exact(&mut buffer[provider.get_content_start_index() .. provider.get_content_end_index()])
+                .expect("Error reading from input file");
 
             let custom = gen_argon2id_instance(memory_cost, time_cost, lanes, Some(32));
+
+            write_metadata(&provider, salt_length, custom.params(), &mut buffer);
+
             let mut argon_output = [0u8; 32];
             gen_key_from_argon2id_with_random_salt(
                 &custom, password.as_bytes(),
@@ -204,4 +206,30 @@ fn gen_key_from_argon2id_with_random_salt(instance: &Argon2, key: &[u8], salt_bu
 
     instance.hash_password_into(key, salt_buf, output_buf).expect("Error deriving key");
     println!("Generated key. Data {:?}", output_buf);
+}
+
+fn write_into_buffer_u32(num: &u32, buffer: &mut [u8]) {
+    buffer[0] = (num & 0xFF >> 24) as u8;
+    buffer[1] = (num & 0xFF >> 16) as u8;
+    buffer[2] = (num & 0xFF >> 8) as u8;
+    buffer[3] = (num & 0xFF >> 0) as u8;
+}
+
+fn write_into_buffer_u16(num: &u16, buffer: &mut [u8]) {
+    buffer[0] = (num & 0xFF >> 8) as u8;
+    buffer[1] = (num & 0xFF >> 0) as u8;
+}
+
+fn write_into_buffer_u8(num: &u8, buffer: &mut [u8]) {
+    buffer[0] = (num & 0xFF >> 0) as u8;
+}
+
+// Assumes the salt and nonce are already written into the buffer!
+fn write_metadata(provider: &IndexProvider, salt_length: u8, params: &Params, buffer: &mut [u8]) {
+    const VERSION_NUMBER: u16 = 0;
+    write_into_buffer_u16(&VERSION_NUMBER, &mut buffer[provider.get_format_start_index() .. provider.get_format_end_index()]);
+    write_into_buffer_u8(&salt_length, &mut buffer[provider.get_salt_length_start_index() .. provider.get_salt_length_end_index()]);
+    write_into_buffer_u32(&params.m_cost(), &mut buffer[provider.get_m_cost_start_index() .. provider.get_m_cost_end_index()]);
+    write_into_buffer_u32(&params.t_cost(), &mut buffer[provider.get_t_cost_start_index() .. provider.get_t_cost_end_index()]);
+    write_into_buffer_u32(&params.p_cost(), &mut buffer[provider.get_p_cost_start_index() .. provider.get_p_cost_end_index()]);
 }
