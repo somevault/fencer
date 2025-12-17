@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::{Read, Write}, mem, process::{ExitCode, Termination}};
+use std::{fs::{self, File}, io::{Read, Write}, mem, process::ExitCode};
 
 use aes_gcm::{Aes256Gcm, KeyInit, aead::AeadMutInPlace};
 use argon2::{Argon2, Params};
@@ -100,9 +100,7 @@ impl BufferLayout { // Refer to README for packet structure
 }
 
 #[allow(dead_code)]
-enum FencerExitCode {
-    Success = 0x00,
-
+enum FencerErrorCode {
     InputFileMissing = 0x10,
     InputFileMaybeMissing = 0x11,
     InputFileMetadataError = 0x12,
@@ -126,41 +124,40 @@ enum FencerExitCode {
     UnknownError = 0xff
 }
 
-impl Termination for FencerExitCode {
-    fn report(self) -> ExitCode {
-        ExitCode::from(self as u8)
-    }
+fn main() -> ExitCode {
+    return match run(Args::parse()) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(code) => ExitCode::from(code as u8),
+    };
 }
 
-fn main() -> FencerExitCode {
-    let args = Args::parse();
-
+// Functionality is not directly implemented in main() so we can return a Result<(), FencerErrorCode> and use the ? operator here.
+// We can't return a Result<(), FencerErrorCode> from main() since that wouldn't let us control the exit code of the program as a whole:
+// It would return the same exit code (1) in case of an error, regardless of error's type.
+fn run(args: Args) -> Result<(), FencerErrorCode> {
     match args.command {
         Commands::Encrypt {
             salt_length,
             memory_cost, time_cost, lanes
         } => {
-            let output_file = match handle_io_paths_enc(&args.input_file, args.output_file, args.force) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let output_file = handle_io_paths_enc(&args.input_file, args.output_file, args.force)?;
 
             if !match fs::exists(&args.input_file) {
                 Ok(val) => val,
                 Err(e) => {
                     eprintln!("Could not check whether input file \"{}\" exists: {}", args.input_file, e.to_string());
-                    return FencerExitCode::InputFileMaybeMissing;
+                    return Err(FencerErrorCode::InputFileMaybeMissing);
                 },
             } {
                 eprintln!("Input file \"{}\" does not exist.", args.input_file);
-                return FencerExitCode::InputFileMissing;
+                return Err(FencerErrorCode::InputFileMissing);
             };
 
             let input_size = match std::fs::metadata(&args.input_file) {
                 Ok(val) => val.len() as usize,
                 Err(e) => {
                     eprintln!("Could not read size of input file \"{}\": {}", args.input_file, e.to_string());
-                    return FencerExitCode::InputFileMetadataError;
+                    return Err(FencerErrorCode::InputFileMetadataError);
                 }
             };
 
@@ -172,24 +169,21 @@ fn main() -> FencerExitCode {
                 Ok(val) => val,
                 Err(e) => {
                     eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
-                    return FencerExitCode::InputFileOpenError;
+                    return Err(FencerErrorCode::InputFileOpenError);
                 }
             };
 
             if let Err(e) = file_stream.read_exact(&mut buffer
                 [provider.get_content_start_index() .. provider.get_content_end_index()]) {
                 eprintln!("Error reading input file \"{}\": {}", args.input_file, e.to_string());
-                return FencerExitCode::InputFileReadError;
+                return Err(FencerErrorCode::InputFileReadError);
             }
 
-            let custom = match gen_argon2id_instance(memory_cost, time_cost, lanes, Some(AES_KEYLENGTH)) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let custom = gen_argon2id_instance(memory_cost, time_cost, lanes, Some(AES_KEYLENGTH))?;
 
             if let Err(exit_code) = write_metadata(salt_length, custom.params(), &mut buffer) {
                 eprintln!("Failed to write metadata to output file.");
-                return exit_code;
+                return Err(exit_code);
             }
 
             let mut argon_output = [0u8; AES_KEYLENGTH];
@@ -198,14 +192,14 @@ fn main() -> FencerExitCode {
                 &mut buffer[BufferLayout::get_salt_start_index() .. provider.get_salt_end_index()],
                 &mut argon_output
             ) {
-                return exit_code;
+                return Err(exit_code);
             };
 
             let (first_buffer_part, last_buffer_part) = buffer.split_at_mut(provider.get_content_start_index());
             let mut nonce = &mut first_buffer_part[provider.get_nonce_start_index() .. provider.get_nonce_end_index()];
             if let Err(e) = OsRng.try_fill_bytes(&mut nonce) {
                 eprintln!("Failed to generate random data for AES nonce: {}", e.to_string());
-                return FencerExitCode::RngError;
+                return Err(FencerErrorCode::RngError);
             }
 
             let mut content_vec = unsafe {
@@ -228,35 +222,32 @@ fn main() -> FencerExitCode {
             ) {
                 eprintln!("Failed to encrypt data: {}", e.to_string());
                 mem::forget(content_vec);
-                return FencerExitCode::AesError;
+                return Err(FencerErrorCode::AesError);
             }
 
             mem::forget(content_vec);
 
             if let Err(e) = fs::write(&output_file, buffer) {
                 eprintln!("Could not write to output file \"{}\": {}", output_file, e.to_string());
-                return FencerExitCode::OutputFileWriteError;
+                return Err(FencerErrorCode::OutputFileWriteError);
             }
 
-            return FencerExitCode::Success;
+            return Ok(());
         },
 
         Commands::Decrypt {} => {
-            let output_file = match handle_io_paths_dec(&args.input_file, args.output_file, args.force) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let output_file = handle_io_paths_dec(&args.input_file, args.output_file, args.force)?;
 
             if !fs::exists(&args.input_file).expect("Could not check whether input file exists") {
                 eprintln!("Input file \"{}\" does not exist.", args.input_file);
-                return FencerExitCode::InputFileMissing;
+                return Err(FencerErrorCode::InputFileMissing);
             };
 
             let whole_input_size = match std::fs::metadata(&args.input_file) {
                 Ok(val) => val.len() as usize,
                 Err(e) => {
                     eprintln!("Could not read size of input file \"{}\": {}", args.input_file, e.to_string());
-                    return FencerExitCode::InputFileMetadataError;
+                    return Err(FencerErrorCode::InputFileMetadataError);
                 }
             };
 
@@ -266,47 +257,32 @@ fn main() -> FencerExitCode {
                 Ok(val) => val,
                 Err(e) => {
                     eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
-                    return FencerExitCode::InputFileOpenError;
+                    return Err(FencerErrorCode::InputFileOpenError);
                 }
             };
             
             if let Err(e) = file_stream.read_exact(&mut whole_buffer) {
                 eprintln!("Error reading input file \"{}\": {}", args.input_file, e.to_string());
-                return FencerExitCode::InputFileReadError;
+                return Err(FencerErrorCode::InputFileReadError);
             }
 
-            if match read_from_buffer_u16(&whole_buffer
-                [BufferLayout::get_format_start_index() ..  BufferLayout::get_format_end_index()]) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            } != VERSION_NUMBER {
+            if read_from_buffer_u16(&whole_buffer
+                [BufferLayout::get_format_start_index() ..  BufferLayout::get_format_end_index()])? != VERSION_NUMBER {
                 eprintln!("This file is not valid or was created using a newer version of the program.");
-                return FencerExitCode::InputFileIncompatibleVersion;
+                return Err(FencerErrorCode::InputFileIncompatibleVersion);
             }
 
-            let salt_length = match read_from_buffer_u8(&whole_buffer
-                [BufferLayout::get_salt_length_start_index() ..  BufferLayout::get_salt_length_end_index()]) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let salt_length = read_from_buffer_u8(&whole_buffer
+                [BufferLayout::get_salt_length_start_index() ..  BufferLayout::get_salt_length_end_index()])?;
 
-            let m_cost = match read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_m_cost_start_index() .. BufferLayout::get_m_cost_end_index()]) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let m_cost = read_from_buffer_u32(&whole_buffer
+                [BufferLayout::get_m_cost_start_index() .. BufferLayout::get_m_cost_end_index()])?;
             
-            let t_cost = match read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_t_cost_start_index() .. BufferLayout::get_t_cost_end_index()]) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let t_cost = read_from_buffer_u32(&whole_buffer
+                [BufferLayout::get_t_cost_start_index() .. BufferLayout::get_t_cost_end_index()])?;
             
-            let p_cost = match read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_p_cost_start_index() .. BufferLayout::get_p_cost_end_index()]) {
-                Ok(val) => val,
-                Err(exit_code) => { return exit_code; }
-            };
+            let p_cost = read_from_buffer_u32(&whole_buffer
+                [BufferLayout::get_p_cost_start_index() .. BufferLayout::get_p_cost_end_index()])?;
             
             let this_layout = BufferLayout {salt_length,
                 plaintext_length: BufferLayout::get_plaintext_length(whole_input_size, salt_length)};
@@ -319,7 +295,7 @@ fn main() -> FencerExitCode {
                     Ok(val) => val,
                     Err(e) => {
                         eprintln!("Could not initialize Argon2id parameters: {}", e.to_string());
-                        return FencerExitCode::ArgonError;
+                        return Err(FencerErrorCode::ArgonError);
                     },
                 }
             );
@@ -327,7 +303,7 @@ fn main() -> FencerExitCode {
             let mut argon_output = [0u8; AES_KEYLENGTH];
             if let Err(e) = argon2instance.hash_password_into(args.password.as_bytes(), salt, &mut argon_output) {
                 eprintln!("Error deriving key from password: {}", e.to_string());
-                return FencerExitCode::ArgonError;
+                return Err(FencerErrorCode::ArgonError);
             }
 
             let (first_buffer_part, last_buffer_part) = whole_buffer.split_at_mut(this_layout.get_content_start_index());
@@ -352,24 +328,23 @@ fn main() -> FencerExitCode {
                 eprintln!("Failed to decrypt data: {}", e.to_string());
                 eprintln!("Is the password correct?");
                 mem::forget(cyphertext_vec);
-                return FencerExitCode::AesError;
+                return Err(FencerErrorCode::AesError);
             }
 
             if let Err(e) = fs::write(&output_file, &cyphertext_vec) {
                 eprintln!("Could not write to output file \"{}\": {}", output_file, e.to_string());
                 mem::forget(cyphertext_vec);
-                return FencerExitCode::OutputFileWriteError;
+                return Err(FencerErrorCode::OutputFileWriteError);
             }
 
             mem::forget(cyphertext_vec);
-            return FencerExitCode::Success;
+            return Ok(());
         }
     }
-
 }
 
 fn gen_argon2id_instance<'key>(m_cost: Option<u32>, t_cost: Option<u32>, p_cost: Option<u32>, out_len: Option<usize>)
-    -> Result<Argon2<'key>, FencerExitCode> {
+    -> Result<Argon2<'key>, FencerErrorCode> {
     let default_params = &Params::default();
             
     let m_cost = m_cost.unwrap_or_else(|| default_params.m_cost());
@@ -385,7 +360,7 @@ fn gen_argon2id_instance<'key>(m_cost: Option<u32>, t_cost: Option<u32>, p_cost:
                 eprintln!("Could not instantiate Argon2 instance with those parameters:");
                 eprintln!("m_cost: {}, t_cost: {}, p_cost: {}, output length: {:?}", m_cost, t_cost, p_cost, out_len);
                 eprint!("Error: {}", e.to_string());
-                return Err(FencerExitCode::ArgonError);
+                return Err(FencerErrorCode::ArgonError);
             }
         });
 
@@ -402,22 +377,22 @@ fn gen_argon2id_instance<'key>(m_cost: Option<u32>, t_cost: Option<u32>, p_cost:
 }
 
 fn gen_key_from_argon2id_with_random_salt(instance: &Argon2, key: &[u8], salt_buf: &mut [u8], output_buf: &mut [u8])
-    -> Result<(), FencerExitCode> {
+    -> Result<(), FencerErrorCode> {
     if let Err(e) = OsRng.try_fill_bytes(salt_buf) {
         eprintln!("Failed to generate random salt for Argon2id: {}", e.to_string());
-        return Err(FencerExitCode::RngError);
+        return Err(FencerErrorCode::RngError);
     }
 
     if let Err(e) = instance.hash_password_into(key, salt_buf, output_buf) {
         eprintln!("Error deriving key from password: {}", e.to_string());
-        return Err(FencerExitCode::ArgonError);
+        return Err(FencerErrorCode::ArgonError);
     }
 
     return Ok(());
 }
 
 fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: bool)
-    -> Result<String, FencerExitCode> {
+    -> Result<String, FencerErrorCode> {
     let output_file = if output_file.is_none() {
         let ret = input_file.clone() + ".encrypted";
         eprintln!("No output file specified. Using {}.", ret);
@@ -431,7 +406,7 @@ fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: 
 }
 
 fn handle_io_paths_dec(input_file: &String, output_file: Option<String>, force: bool)
-    -> Result<String, FencerExitCode> {
+    -> Result<String, FencerErrorCode> {
     let output_file = if output_file.is_none() {
         let ret = if input_file.ends_with(".encrypted") {
             input_file[0 .. input_file.len() - 10].to_owned()
@@ -448,17 +423,17 @@ fn handle_io_paths_dec(input_file: &String, output_file: Option<String>, force: 
     Ok(output_file)
 }
 
-fn check_force(output_file: &String, force: bool) -> Result<(), FencerExitCode> {
+fn check_force(output_file: &String, force: bool) -> Result<(), FencerErrorCode> {
     if !force && match fs::exists(output_file) {
         Ok(res) => res,
         Err(e) => {
             eprintln!("Could not determine whether output file exists: {}", e.to_string());
             eprintln!("Pass --force to ignore and create the file.");
-            return Err(FencerExitCode::OutputFileMaybeExists);
+            return Err(FencerErrorCode::OutputFileMaybeExists);
         },
     } {
         eprintln!("Output file already exists. Pass option --force to overwrite.");
-        return Err(FencerExitCode::OutputFileExists);
+        return Err(FencerErrorCode::OutputFileExists);
     } else {
         return Ok(());
     }
@@ -470,67 +445,67 @@ fn gen_buffer(size: usize) -> Vec<u8> {
     buffer
 }
 
-fn read_from_buffer_u8(buffer: &[u8]) -> Result<u8, FencerExitCode> {
+fn read_from_buffer_u8(buffer: &[u8]) -> Result<u8, FencerErrorCode> {
     let ret: Result<[u8; 1], _> = buffer.try_into();
     match ret {
         Ok(val) => Ok(u8::from_be_bytes(val)),
         Err(e) => {
             eprintln!("Could not turn slice into u8: {}", e.to_string());
-            Err(FencerExitCode::ImplementationError)
+            Err(FencerErrorCode::ImplementationError)
         }
     }
 }
-fn read_from_buffer_u16(buffer: &[u8]) -> Result<u16, FencerExitCode> {
+fn read_from_buffer_u16(buffer: &[u8]) -> Result<u16, FencerErrorCode> {
     let ret: Result<[u8; 2], _> = buffer.try_into();
     match ret {
         Ok(val) => Ok(u16::from_be_bytes(val)),
         Err(e) => {
             eprintln!("Could not turn slice into u16: {}", e.to_string());
-            Err(FencerExitCode::ImplementationError)
+            Err(FencerErrorCode::ImplementationError)
         }
     }
 }
-fn read_from_buffer_u32(buffer: &[u8]) -> Result<u32, FencerExitCode> {
+fn read_from_buffer_u32(buffer: &[u8]) -> Result<u32, FencerErrorCode> {
     let ret: Result<[u8; 4], _> = buffer.try_into();
     match ret {
         Ok(val) => Ok(u32::from_be_bytes(val)),
         Err(e) => {
             eprintln!("Could not turn slice into u32: {}", e.to_string());
-            Err(FencerExitCode::ImplementationError)
+            Err(FencerErrorCode::ImplementationError)
         }
     }
 }
 
 // Assumes the salt and nonce are already written into the buffer!
-fn write_metadata(salt_length: u8, params: &Params, buffer: &mut [u8]) -> Result<(), FencerExitCode> {
+fn write_metadata(salt_length: u8, params: &Params, buffer: &mut [u8]) -> Result<(), FencerErrorCode> {
     if let Err(e) = buffer[BufferLayout::get_format_start_index() .. BufferLayout::get_format_end_index()]
         .as_mut().write(&VERSION_NUMBER.to_be_bytes()) {
             eprintln!("Error writing version number: {}", e.to_string());
-            return Err(FencerExitCode::OutputFileWriteError);
+            return Err(FencerErrorCode::OutputFileWriteError);
         };
 
     if let Err(e) = buffer[BufferLayout::get_salt_length_start_index() .. BufferLayout::get_salt_length_end_index()]
         .as_mut().write(&salt_length.to_be_bytes()) {
             eprintln!("Error writing salt length: {}", e.to_string());
-            return Err(FencerExitCode::OutputFileWriteError);
+            return Err(FencerErrorCode::OutputFileWriteError);
         };
 
     if let Err(e) = buffer[BufferLayout::get_m_cost_start_index() .. BufferLayout::get_m_cost_end_index()]
         .as_mut().write(&params.m_cost().to_be_bytes()) {
             eprintln!("Error writing m cost: {}", e.to_string());
-            return Err(FencerExitCode::OutputFileWriteError);
+            return Err(FencerErrorCode::OutputFileWriteError);
         };
 
     if let Err(e) = buffer[BufferLayout::get_t_cost_start_index() .. BufferLayout::get_t_cost_end_index()]
         .as_mut().write(&params.t_cost().to_be_bytes()) {
             eprintln!("Error writing t cost: {}", e.to_string());
-            return Err(FencerExitCode::OutputFileWriteError);
+            return Err(FencerErrorCode::OutputFileWriteError);
         };
 
     if let Err(e) = buffer[BufferLayout::get_p_cost_start_index() .. BufferLayout::get_p_cost_end_index()]
         .as_mut().write(&params.p_cost().to_be_bytes()) {
             eprintln!("Error writing p cost: {}", e.to_string());
-            return Err(FencerExitCode::OutputFileWriteError);
+            return Err(FencerErrorCode::OutputFileWriteError);
         };
 
     Ok(())
