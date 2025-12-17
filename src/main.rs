@@ -8,7 +8,7 @@ use rand_core::{OsRng, TryRngCore};
 const VERSION_NUMBER: u16 = 0;
 const AES_KEYLENGTH: usize = 32;
 
-/// Simple utility to password-encrypt files using AES-GCM, with a key derived using Aegon2id.
+/// Simple utility to password-encrypt files using AES-GCM, with a key derived using Argon2id.
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
