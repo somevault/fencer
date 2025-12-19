@@ -8,6 +8,9 @@ use rand_core::{OsRng, TryRngCore};
 const VERSION_NUMBER: u16 = 0;
 const AES_KEYLENGTH: usize = 32;
 
+// Clap things
+const DEFAULT_SALT_LENGTH: u8 = 16;
+
 /// Simple utility to password-encrypt files using AES-GCM, with a key derived using Argon2id.
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -37,7 +40,7 @@ enum Commands {
     /// Encrypts a file
     Encrypt {
         /// Length of the randomly generated salt Argon2 uses to derive the key from the password, in bytes
-        #[arg(short, long, default_value_t = 16)]
+        #[arg(short, long, default_value_t = DEFAULT_SALT_LENGTH)]
         salt_length: u8,
 
         /// Memory cost for Argon2
@@ -100,6 +103,7 @@ impl BufferLayout { // Refer to README for packet structure
 }
 
 #[allow(dead_code)]
+#[cfg_attr(test, derive(Debug))]
 enum FencerErrorCode {
     InputFileMissing = 0x10,
     InputFileMaybeMissing = 0x11,
@@ -509,4 +513,66 @@ fn write_metadata(salt_length: u8, params: &Params, buffer: &mut [u8]) -> Result
         };
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tempfile::TempDir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn full_run() {
+        const PASSWORD: &str = "hunter2";
+        const TEST_CONTENT_LENGTH: usize = 65536;
+
+        let tmp_dir = TempDir::new().expect("Temporary directory should be able to be created for testing");
+        let in_path = tmp_dir.path().join("input");
+        let encryted_path = tmp_dir.path().join("encrypted");
+        let decrypted_path = tmp_dir.path().join("decrypted");
+        let test_content: &mut [u8; TEST_CONTENT_LENGTH] = &mut [0; TEST_CONTENT_LENGTH];
+        OsRng.try_fill_bytes(test_content).expect("Test buffer should be filled with random data");
+        fs::write(&in_path, test_content).expect("Test buffer should be able to be written to file");
+
+        run(Args {
+            input_file: in_path.to_str().unwrap().to_owned(),
+            output_file: Some(encryted_path.to_str().unwrap().to_owned()),
+            force: false,
+            password: PASSWORD.to_owned(),
+            command: Commands::Encrypt {
+                salt_length: DEFAULT_SALT_LENGTH,
+                memory_cost: None,
+                time_cost: None,
+                lanes: None
+            }
+        }).expect("Encryption failed");
+        assert!(std::fs::exists(&encryted_path).unwrap());
+
+        run(Args {
+            input_file: encryted_path.to_str().unwrap().to_owned(),
+            output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
+            force: false,
+            password: PASSWORD.to_owned(),
+            command: Commands::Decrypt {}
+        }).expect("Decryption failed");
+        assert!(std::fs::exists(&decrypted_path).unwrap());
+
+
+        same_content(&in_path, &decrypted_path);
+    }
+
+    fn same_content(a: &PathBuf, b: &PathBuf) {
+        let a_len = std::fs::metadata(a).unwrap().len();
+        let mut a_content: Vec<u8> =  Vec::with_capacity(a_len as usize);
+        let mut a_stream = File::open(a).unwrap();
+        a_stream.read_exact(&mut a_content).unwrap();
+
+        let b_len = std::fs::metadata(b).unwrap().len();
+        let mut b_content: Vec<u8> =  Vec::with_capacity(b_len as usize);
+        let mut b_stream = File::open(b).unwrap();
+        b_stream.read_exact(&mut b_content).unwrap();
+
+        assert_eq!(a_content, b_content);
+    }
 }

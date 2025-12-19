@@ -4,13 +4,20 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-aes-gcm = "0.10.3"
-argon2 = "0.5.3"
-clap = { version = "4.5.53", features = ["derive"] }
-rand_core = { version = "0.9.3", features = ["os_rng"] }
+aes-gcm = { version = "0.10.3", features = ["aes", "alloc"], default-features = false }
+argon2 = { version = "0.5.3", features = ["alloc"], default-features = false }
+clap = { version = "4.5.53", features = ["std", "derive"], default-features = false }
+rand_core = { version = "0.9.3", features = ["os_rng"], default-features = false }
+
+[dev-dependencies]
+tempfile = "3.23.0"
 
 [profile.release]
-# strip = true
-lto = "thin"
+lto = true
 panic = "abort"
 codegen-units = 1
+
+[profile.size]
+inherits = "release"
+opt-level = "z"
+strip = true
