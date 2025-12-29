@@ -1,12 +1,14 @@
-use std::{fs::{self, File}, io::{Read, Write}, mem, process::ExitCode};
+use std::{fs::{self, File}, io::Write, process::ExitCode, sync::mpsc, thread::Builder};
 
-use aes_gcm::{Aes256Gcm, KeyInit, aead::AeadMutInPlace};
-use argon2::{Argon2, Params};
+use argon2::{Argon2, Params, Algorithm::Argon2id};
 use clap::{Parser, Subcommand};
 use rand_core::{OsRng, TryRngCore};
 
-const VERSION_NUMBER: u16 = 0;
-const AES_KEYLENGTH: usize = 32;
+use fencer_core::*;
+
+use crate::utils::*;
+
+mod utils;
 
 // Clap things
 const DEFAULT_SALT_LENGTH: u8 = 16;
@@ -27,9 +29,9 @@ struct Args {
     #[clap(global=true, long, action, required=false)]
     force: bool,
 
-    /// Key with which to encrypt/decrypt the file
+    /// Password with which to encrypt/decrypt the file
     #[arg(global=true, short, long, required=false)]
-    password: String,
+    key: String,
 
     #[command(subcommand)]
     command: Commands
@@ -53,56 +55,17 @@ enum Commands {
 
         /// Level of parallelism for Argon2
         #[arg(short, long)]
-        lanes: Option<u32>,
+        paralellism_cost: Option<u32>,
+
+        /// Length (in bytes) of the blocks that are encrypted / decrypted at once.
+        #[arg(short, long)]
+        chunk_length: u32,
     },
 
     /// Decrypts a file
     Decrypt {}
 }
 
-struct BufferLayout {
-    salt_length: u8,
-    plaintext_length: usize,
-}
-
-#[allow(dead_code)]
-impl BufferLayout { // Refer to README for packet structure
-    const VERSION_WIDTH: usize = 2;
-    const SALT_LENGTH_WIDTH: usize = 1;
-    const M_COST_WIDTH: usize = 4;
-    const T_COST_WIDTH: usize = 4;
-    const P_COST_WIDTH: usize = 4;
-    const NONCE_WIDTH: usize = 12;
-    const AUTH_TAG_WIDTH: usize = 16;
-
-    const fn get_format_start_index() -> usize {0}
-    const fn get_format_end_index() -> usize {Self::get_format_start_index() + Self::VERSION_WIDTH}
-    const fn get_salt_length_start_index() -> usize {Self::get_format_end_index()}
-    const fn get_salt_length_end_index() -> usize {Self::get_salt_length_start_index() + Self::SALT_LENGTH_WIDTH}
-    const fn get_m_cost_start_index() -> usize {Self::get_salt_length_end_index()}
-    const fn get_m_cost_end_index() -> usize {Self::get_m_cost_start_index() + Self::M_COST_WIDTH}
-    const fn get_t_cost_start_index() -> usize {Self::get_m_cost_end_index()}
-    const fn get_t_cost_end_index() -> usize {Self::get_t_cost_start_index() + Self::T_COST_WIDTH}
-    const fn get_p_cost_start_index() -> usize {Self::get_t_cost_end_index()}
-    const fn get_p_cost_end_index() -> usize {Self::get_p_cost_start_index() + Self::P_COST_WIDTH}
-    const fn get_salt_start_index() -> usize {Self::get_p_cost_end_index()}
-    const fn get_salt_end_index(&self) -> usize {Self::get_salt_start_index() + self.salt_length as usize}
-    const fn get_nonce_start_index(&self) -> usize {Self::get_salt_end_index(&self)}
-    const fn get_nonce_end_index(&self) -> usize {Self::get_nonce_start_index(&self) + Self::NONCE_WIDTH}
-    const fn get_content_start_index(&self) -> usize {Self::get_nonce_end_index(&self)}
-    const fn get_content_end_index(&self) -> usize {Self::get_content_start_index(&self) + self.plaintext_length}
-    const fn get_auth_tag_start_index(&self) -> usize {Self::get_content_end_index(&self)}
-    const fn get_auth_tag_end_index(&self) -> usize {Self::get_auth_tag_start_index(&self) + Self::AUTH_TAG_WIDTH}
-    const fn get_whole_size(&self) -> usize {Self::get_auth_tag_end_index(&self)}
-
-    const fn get_plaintext_length(whole_length: usize, salt_length: u8) -> usize {
-        whole_length - Self::VERSION_WIDTH - Self::SALT_LENGTH_WIDTH
-        - Self::M_COST_WIDTH - Self::T_COST_WIDTH - Self::P_COST_WIDTH
-        - salt_length as usize - Self::NONCE_WIDTH - Self::AUTH_TAG_WIDTH
-    }
-}
-
-#[allow(dead_code)]
 #[cfg_attr(test, derive(Debug))]
 enum FencerErrorCode {
     InputFileMissing = 0x10,
@@ -111,16 +74,24 @@ enum FencerErrorCode {
     InputFileOpenError = 0x18,
     InputFileReadError = 0x19,
     InputFileIncompatibleVersion = 0x1a,
+    InputFileMissingKDF = 0x1b,
 
     OutputFileExists = 0x20,
     OutputFileMaybeExists = 0x21,
-    OutputFileWriteError = 0x28,
+    OutputFileCreateError = 0x28,
+    OutputFileWriteError = 0x29,
+
+    MetadataError = 0x30,
+    MetadataSerializeError = 0x31,
 
     // For clarity, do not use any exit codes also used by the BSD sysexits (0x40 - 0x4e)
 
+    ArgonParameterError = 0x50,
     ArgonError = 0x5f,
 
     AesError = 0x6f,
+
+    NotImplementedError = 0x70,
 
     // Miscellaneous
     RngError = 0xf0,
@@ -142,99 +113,99 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
     match args.command {
         Commands::Encrypt {
             salt_length,
-            memory_cost, time_cost, lanes
+            memory_cost, time_cost, paralellism_cost, chunk_length
         } => {
             let output_file = handle_io_paths_enc(&args.input_file, args.output_file, args.force)?;
 
-            if !match fs::exists(&args.input_file) {
-                Ok(val) => val,
-                Err(e) => {
-                    eprintln!("Could not check whether input file \"{}\" exists: {}", args.input_file, e.to_string());
-                    return Err(FencerErrorCode::InputFileMaybeMissing);
-                },
-            } {
+            if !fs::exists(&args.input_file).map_err(|e| {
+                eprintln!("Could not check whether input file \"{}\" exists: {}", args.input_file, e.to_string());
+                FencerErrorCode::InputFileMaybeMissing
+            })? {
                 eprintln!("Input file \"{}\" does not exist.", args.input_file);
                 return Err(FencerErrorCode::InputFileMissing);
             };
 
-            let input_size = match std::fs::metadata(&args.input_file) {
-                Ok(val) => val.len() as usize,
-                Err(e) => {
-                    eprintln!("Could not read size of input file \"{}\": {}", args.input_file, e.to_string());
-                    return Err(FencerErrorCode::InputFileMetadataError);
-                }
+            let mut argon2id_salt = gen_boxed_slice::<u8>(salt_length as usize);
+            let mut argon_output = [0u8; 32];
+
+            let (m_cost, t_cost, p_cost) = gen_argon2id_key_with_random_salt(
+                memory_cost, time_cost, paralellism_cost,
+                args.key.as_bytes(),
+                argon2id_salt.as_mut(), &mut argon_output
+            )?;
+
+            let mut nonce = [0u8; 12];
+            OsRng.try_fill_bytes(&mut nonce).map_err(|e| {
+                eprintln!("Error trying to generate random nonce for AES-GCM: {}", e.to_string());
+                FencerErrorCode::RngError
+            })?;
+
+            let algo = Algorithm::AesGcmIncrementingNonce {
+                nonce: nonce,
+                chunk_len: chunk_length
             };
 
-            let provider = BufferLayout { salt_length, plaintext_length: input_size };
-
-            let mut buffer = gen_buffer(provider.get_whole_size());
-
-            let mut file_stream = match File::open(&args.input_file) {
-                Ok(val) => val,
-                Err(e) => {
-                    eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
-                    return Err(FencerErrorCode::InputFileOpenError);
-                }
+            let metadata = Metadata::V0 {
+                confirmation: HashFunction::None,
+                kdf: HashFunction::Argon2id {
+                    m_cost: m_cost,
+                    t_cost: t_cost,
+                    p_cost: p_cost,
+                    salt: argon2id_salt
+                },
+                algorithm: algo.clone()
             };
 
-            if let Err(e) = file_stream.read_exact(&mut buffer
-                [provider.get_content_start_index() .. provider.get_content_end_index()]) {
-                eprintln!("Error reading input file \"{}\": {}", args.input_file, e.to_string());
-                return Err(FencerErrorCode::InputFileReadError);
+            let input_stream = File::open(&args.input_file).map_err(|e| {
+                eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
+                FencerErrorCode::InputFileOpenError
+            })?;
+
+            let mut output_stream = File::create(&output_file).map_err(|e| {
+                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
+                FencerErrorCode::OutputFileCreateError
+            })?;
+
+            let metadata_data = metadata.to_buf().map_err(|_| {
+                eprintln!("Error serializing metadata (this should not happen).");
+                FencerErrorCode::MetadataSerializeError
+            })?;
+
+            output_stream.write(metadata_data.as_ref()).map_err(|e| {
+                eprintln!("Error writing metadata to file: {}", e.to_string());
+                FencerErrorCode::OutputFileWriteError
+            })?;
+
+            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+
+            let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
+                reading_loop::<16>(from_writing_thread, to_proc_thread, input_stream)
+            }).unwrap();
+            // We need to send the initial buffers into the system
+            for _ in 1..16 {
+                let buf = gen_boxed_slice::<u8>(chunk_length as usize);
+                to_reading_thread.send(buf).unwrap();
             }
 
-            let custom = gen_argon2id_instance(memory_cost, time_cost, lanes, Some(AES_KEYLENGTH))?;
+            let proc_handle = Builder::new().name("Encrypting thread".to_owned()).spawn(move || {
+                encrypting_loop::<16>(from_reading_thread.iter(), &|buf| {
+                    eprintln!("Encrypting callback called");
+                    to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
+                },
+                algo, &argon_output)
+            }).unwrap();
 
-            if let Err(exit_code) = write_metadata(salt_length, custom.params(), &mut buffer) {
-                eprintln!("Failed to write metadata to output file.");
-                return Err(exit_code);
-            }
+            let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
+                writing_loop::<0>(from_proc_thread, to_reading_thread, output_stream)
+            }).unwrap();
 
-            let mut argon_output = [0u8; AES_KEYLENGTH];
-            if let Err(exit_code) = gen_key_from_argon2id_with_random_salt(
-                &custom, args.password.as_bytes(),
-                &mut buffer[BufferLayout::get_salt_start_index() .. provider.get_salt_end_index()],
-                &mut argon_output
-            ) {
-                return Err(exit_code);
-            };
+            read_handle.join().expect("Reading thread should not panic.").expect("Reading thread should not return Err.");
+            proc_handle.join().expect("Encryption thread should not panic.").expect("Encryption thread should not return Err.");
+            write_handle.join().expect("Writing thread should not panic.").expect("Writing thread should not return Err.");
 
-            let (first_buffer_part, last_buffer_part) = buffer.split_at_mut(provider.get_content_start_index());
-            let mut nonce = &mut first_buffer_part[provider.get_nonce_start_index() .. provider.get_nonce_end_index()];
-            if let Err(e) = OsRng.try_fill_bytes(&mut nonce) {
-                eprintln!("Failed to generate random data for AES nonce: {}", e.to_string());
-                return Err(FencerErrorCode::RngError);
-            }
-
-            let mut content_vec = unsafe {
-                // There are a few things that need to be made sure for this to work.
-                    // - content_vec must be manually dropped, since it owns memory that is already owned by buffer.
-                    // - content_vec must never have its capacity increased, as that would necessitate a reallocation,
-                    //   thus freeing memory that is still owned by buffer.
-                    //   The capacity must always be sufficient to hold the entire ciphertext generated by Aes256Gcm::encrypt_in_place().
-                    // - Conversely, the capacity of content_vec must not be so large
-                    //   that parts of it lie outside of memory area also owned by buffer,
-                    //   as that would result in a buffer overflow.
-                // All in all, this code's safety rests on the assumption that the authentication tag generated by
-                //   Aes256Gcm is always 16 bytes long, and that encrypt_in_place() does not try to reallocate the vector.
-                Vec::from_raw_parts(last_buffer_part.as_mut_ptr(), input_size, input_size + BufferLayout::AUTH_TAG_WIDTH)
-                // We need to do this because encrypt_in_place only takes vectors, not slices, and we want to avoid copying.
-            };
-
-            if let Err(e) = Aes256Gcm::new(&argon_output.into()).encrypt_in_place(
-                (&*nonce).into(), &[0; 0], &mut content_vec
-            ) {
-                eprintln!("Failed to encrypt data: {}", e.to_string());
-                mem::forget(content_vec);
-                return Err(FencerErrorCode::AesError);
-            }
-
-            mem::forget(content_vec);
-
-            if let Err(e) = fs::write(&output_file, buffer) {
-                eprintln!("Could not write to output file \"{}\": {}", output_file, e.to_string());
-                return Err(FencerErrorCode::OutputFileWriteError);
-            }
+            eprintln!("Done");
 
             return Ok(());
         },
@@ -242,157 +213,140 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
         Commands::Decrypt {} => {
             let output_file = handle_io_paths_dec(&args.input_file, args.output_file, args.force)?;
 
-            if !fs::exists(&args.input_file).expect("Could not check whether input file exists") {
+            if !fs::exists(&args.input_file).map_err(|e| {
+                eprintln!("Could not check whether input file \"{}\" exists: {}", args.input_file, e.to_string());
+                FencerErrorCode::InputFileMaybeMissing
+            })? {
                 eprintln!("Input file \"{}\" does not exist.", args.input_file);
                 return Err(FencerErrorCode::InputFileMissing);
             };
 
-            let whole_input_size = match std::fs::metadata(&args.input_file) {
-                Ok(val) => val.len() as usize,
-                Err(e) => {
-                    eprintln!("Could not read size of input file \"{}\": {}", args.input_file, e.to_string());
-                    return Err(FencerErrorCode::InputFileMetadataError);
+            let mut input_stream = File::open(&args.input_file).map_err(|e| {
+                eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
+                FencerErrorCode::InputFileOpenError
+            })?;
+
+            let metadata = Metadata::from_source(&mut input_stream).map_err(|e| {
+                eprintln!("Error constructing metadata: {:?}", e);
+                FencerErrorCode::MetadataError
+            })?;
+
+            let output_stream = File::create(&output_file).map_err(|e| {
+                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
+                FencerErrorCode::OutputFileCreateError
+            })?;
+
+            match metadata {
+                Metadata::V0 { confirmation, kdf, algorithm } => {
+                    match confirmation {
+                        HashFunction::None => {},
+                        HashFunction::Argon2id { m_cost: _, t_cost: _, p_cost: _, salt: _ } => {
+                            eprintln!("Key checking is not yet implemented.");
+                            return Err(FencerErrorCode::NotImplementedError);
+                        },
+                    }
+
+                    let mut key = [0u8; 32]; // Unnecessary write
+
+                    // Todo: Put this in the Algorithm struct itself
+                    match kdf {
+                        HashFunction::None => {
+                            eprintln!("Key derivation function is needed, but input file doesn't specify one.");
+                            return Err(FencerErrorCode::InputFileMissingKDF);
+                        },
+                        HashFunction::Argon2id { m_cost, t_cost, p_cost, salt } => {
+                            Argon2::new(Argon2id, argon2::Version::V0x13,
+                                Params::new(m_cost, t_cost, p_cost, None).map_err(|e| {
+                                    eprintln!("Failed to create Argon2 parameter instance: {}", e.to_string());
+                                    FencerErrorCode::ArgonError
+                                })?
+                            ).hash_password_into(args.key.as_bytes(), salt.as_ref(), &mut key).map_err(|e| {
+                                eprintln!("Failed to derive key with Argon2id: {}", e.to_string());
+                                FencerErrorCode::ArgonError
+                            })?;
+                        },
+                    };
+                    
+                    decrypt(algorithm, input_stream, output_stream, key)?;
+
                 }
-            };
-
-            let mut whole_buffer = gen_buffer(whole_input_size);
-
-            let mut file_stream = match File::open(&args.input_file) {
-                Ok(val) => val,
-                Err(e) => {
-                    eprintln!("Input file \"{}\" could not be opened: {}", args.input_file, e.to_string());
-                    return Err(FencerErrorCode::InputFileOpenError);
-                }
-            };
-            
-            if let Err(e) = file_stream.read_exact(&mut whole_buffer) {
-                eprintln!("Error reading input file \"{}\": {}", args.input_file, e.to_string());
-                return Err(FencerErrorCode::InputFileReadError);
             }
 
-            if read_from_buffer_u16(&whole_buffer
-                [BufferLayout::get_format_start_index() ..  BufferLayout::get_format_end_index()])? != VERSION_NUMBER {
-                eprintln!("This file is not valid or was created using a newer version of the program.");
-                return Err(FencerErrorCode::InputFileIncompatibleVersion);
-            }
-
-            let salt_length = read_from_buffer_u8(&whole_buffer
-                [BufferLayout::get_salt_length_start_index() ..  BufferLayout::get_salt_length_end_index()])?;
-
-            let m_cost = read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_m_cost_start_index() .. BufferLayout::get_m_cost_end_index()])?;
-            
-            let t_cost = read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_t_cost_start_index() .. BufferLayout::get_t_cost_end_index()])?;
-            
-            let p_cost = read_from_buffer_u32(&whole_buffer
-                [BufferLayout::get_p_cost_start_index() .. BufferLayout::get_p_cost_end_index()])?;
-            
-            let this_layout = BufferLayout {salt_length,
-                plaintext_length: BufferLayout::get_plaintext_length(whole_input_size, salt_length)};
-
-            let salt = &whole_buffer[BufferLayout::get_salt_start_index() .. this_layout.get_salt_end_index()];
-
-            let argon2instance = Argon2::new(
-                argon2::Algorithm::Argon2id, argon2::Version::V0x13,
-                match Params::new(m_cost, t_cost, p_cost, Some(AES_KEYLENGTH)) {
-                    Ok(val) => val,
-                    Err(e) => {
-                        eprintln!("Could not initialize Argon2id parameters: {}", e.to_string());
-                        return Err(FencerErrorCode::ArgonError);
-                    },
-                }
-            );
-            
-            let mut argon_output = [0u8; AES_KEYLENGTH];
-            if let Err(e) = argon2instance.hash_password_into(args.password.as_bytes(), salt, &mut argon_output) {
-                eprintln!("Error deriving key from password: {}", e.to_string());
-                return Err(FencerErrorCode::ArgonError);
-            }
-
-            let (first_buffer_part, last_buffer_part) = whole_buffer.split_at_mut(this_layout.get_content_start_index());
-
-            let nonce = &first_buffer_part
-                [this_layout.get_nonce_start_index() .. this_layout.get_nonce_end_index()];
-
-            let (cyphertext, tag) = last_buffer_part.split_at_mut(
-                this_layout.get_auth_tag_start_index() // Where we want to split
-                - this_layout.get_content_start_index() // Start index of last_buffer_part
-            );
-
-            let mut cyphertext_vec = unsafe {
-                Vec::from_raw_parts(cyphertext.as_mut_ptr(),
-                    this_layout.get_content_end_index() - this_layout.get_content_start_index(),
-                    this_layout.get_content_end_index() - this_layout.get_content_start_index())
-            };
-
-            if let Err(e) = Aes256Gcm::new(&argon_output.into()).decrypt_in_place_detached(
-                nonce.into(), &[0; 0], &mut cyphertext_vec, aes_gcm::aead::generic_array::GenericArray::from_slice(tag)
-            ) {
-                eprintln!("Failed to decrypt data: {}", e.to_string());
-                eprintln!("Is the password correct?");
-                mem::forget(cyphertext_vec);
-                return Err(FencerErrorCode::AesError);
-            }
-
-            if let Err(e) = fs::write(&output_file, &cyphertext_vec) {
-                eprintln!("Could not write to output file \"{}\": {}", output_file, e.to_string());
-                mem::forget(cyphertext_vec);
-                return Err(FencerErrorCode::OutputFileWriteError);
-            }
-
-            mem::forget(cyphertext_vec);
+            eprintln!("Done");
             return Ok(());
         }
     }
 }
 
-fn gen_argon2id_instance<'key>(m_cost: Option<u32>, t_cost: Option<u32>, p_cost: Option<u32>, out_len: Option<usize>)
-    -> Result<Argon2<'key>, FencerErrorCode> {
+// Avoid excessive nesting
+fn decrypt(algo: Algorithm, input_stream: File, output_stream: File, key: [u8; 32]) -> Result<(), FencerErrorCode> {
+    match algo {
+        Algorithm::AesGcmIncrementingNonce { nonce: _, chunk_len } => {
+            eprintln!("Starting decryption with chunk length of {}", chunk_len);
+            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+
+            let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
+                reading_loop::<0>(from_writing_thread, to_proc_thread, input_stream)
+            }).unwrap();
+
+            // We need to send the initial buffers into the system
+            for _ in 1..16 {
+                let buf = gen_boxed_slice::<u8>(chunk_len as usize);
+                to_reading_thread.send(buf).unwrap();
+            }
+
+            let proc_handle = Builder::new().name("Decrypting thread".to_owned()).spawn(move || {
+                decrypting_loop::<16>(from_reading_thread.iter(), &|buf| {
+                    eprintln!("Decrypting callback called");
+                    to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
+                },
+                algo, &key)
+            }).unwrap();
+
+            let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
+                writing_loop::<16>(from_proc_thread, to_reading_thread, output_stream)
+            }).unwrap();
+
+            read_handle.join().expect("Reading thread should not panic.").expect("Reading thread should not return Err.");
+            proc_handle.join().expect("Decryption thread should not panic.").expect("Decryption thread should not return Err.");
+            write_handle.join().expect("Writing thread should not panic.").expect("Writing thread should not return Err.");
+        },
+    }
+    Ok(())
+}
+
+/// Writes the generated key into output_buf and returns the normalized m_cost, t_cost and p_cost
+fn gen_argon2id_key_with_random_salt(
+    m_cost: Option<u32>, t_cost: Option<u32>, p_cost: Option<u32>,
+    original_key: &[u8], salt_buf: &mut [u8], output_buf: &mut [u8]
+) -> Result<(u32, u32, u32), FencerErrorCode> {
     let default_params = &Params::default();
-            
+
     let m_cost = m_cost.unwrap_or_else(|| default_params.m_cost());
     let t_cost = t_cost.unwrap_or_else(|| default_params.t_cost());
     let p_cost = p_cost.unwrap_or_else(|| default_params.p_cost());
-    let out_len = if out_len == None {default_params.output_len()} else {out_len};
 
-    let custom = Argon2::new(
-        argon2::Algorithm::Argon2id, argon2::Version::V0x13,
-        match Params::new(m_cost, t_cost, p_cost, out_len) {
-            Ok(val) => val,
-            Err(e) => {
-                eprintln!("Could not instantiate Argon2 instance with those parameters:");
-                eprintln!("m_cost: {}, t_cost: {}, p_cost: {}, output length: {:?}", m_cost, t_cost, p_cost, out_len);
-                eprint!("Error: {}", e.to_string());
-                return Err(FencerErrorCode::ArgonError);
-            }
-        });
+    let params = Params::new(m_cost, t_cost, p_cost, Some(output_buf.len()))
+        .map_err(|e| {
+            eprintln!("Could not instantiate this combination of Argon2 parameters: {}", e.to_string());
+            FencerErrorCode::ArgonParameterError
+        })?;
 
-    /*
-    let params = custom.params();
-    dbg!("Argon2id parameters:");
-    dbg!(params.m_cost());
-    dbg!(params.t_cost());
-    dbg!(params.p_cost());
-    dbg!(params.block_count());
-    */
+    let instance = Argon2::new(Argon2id, argon2::Version::V0x13, params);
 
-    Ok(custom)
-}
-
-fn gen_key_from_argon2id_with_random_salt(instance: &Argon2, key: &[u8], salt_buf: &mut [u8], output_buf: &mut [u8])
-    -> Result<(), FencerErrorCode> {
     if let Err(e) = OsRng.try_fill_bytes(salt_buf) {
         eprintln!("Failed to generate random salt for Argon2id: {}", e.to_string());
         return Err(FencerErrorCode::RngError);
     }
 
-    if let Err(e) = instance.hash_password_into(key, salt_buf, output_buf) {
+    if let Err(e) = instance.hash_password_into(original_key, salt_buf, output_buf) {
         eprintln!("Error deriving key from password: {}", e.to_string());
         return Err(FencerErrorCode::ArgonError);
     }
 
-    return Ok(());
+    return Ok((m_cost, t_cost, p_cost));
 }
 
 fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: bool)
@@ -443,84 +397,12 @@ fn check_force(output_file: &String, force: bool) -> Result<(), FencerErrorCode>
     }
 }
 
-fn gen_buffer(size: usize) -> Vec<u8> {
-    let mut buffer: Vec<u8> = Vec::with_capacity(size);
-    unsafe { buffer.set_len(size); } // Avoids unnecessary overwrite
-    buffer
-}
-
-fn read_from_buffer_u8(buffer: &[u8]) -> Result<u8, FencerErrorCode> {
-    let ret: Result<[u8; 1], _> = buffer.try_into();
-    match ret {
-        Ok(val) => Ok(u8::from_be_bytes(val)),
-        Err(e) => {
-            eprintln!("Could not turn slice into u8: {}", e.to_string());
-            Err(FencerErrorCode::ImplementationError)
-        }
-    }
-}
-fn read_from_buffer_u16(buffer: &[u8]) -> Result<u16, FencerErrorCode> {
-    let ret: Result<[u8; 2], _> = buffer.try_into();
-    match ret {
-        Ok(val) => Ok(u16::from_be_bytes(val)),
-        Err(e) => {
-            eprintln!("Could not turn slice into u16: {}", e.to_string());
-            Err(FencerErrorCode::ImplementationError)
-        }
-    }
-}
-fn read_from_buffer_u32(buffer: &[u8]) -> Result<u32, FencerErrorCode> {
-    let ret: Result<[u8; 4], _> = buffer.try_into();
-    match ret {
-        Ok(val) => Ok(u32::from_be_bytes(val)),
-        Err(e) => {
-            eprintln!("Could not turn slice into u32: {}", e.to_string());
-            Err(FencerErrorCode::ImplementationError)
-        }
-    }
-}
-
-// Assumes the salt and nonce are already written into the buffer!
-fn write_metadata(salt_length: u8, params: &Params, buffer: &mut [u8]) -> Result<(), FencerErrorCode> {
-    if let Err(e) = buffer[BufferLayout::get_format_start_index() .. BufferLayout::get_format_end_index()]
-        .as_mut().write(&VERSION_NUMBER.to_be_bytes()) {
-            eprintln!("Error writing version number: {}", e.to_string());
-            return Err(FencerErrorCode::OutputFileWriteError);
-        };
-
-    if let Err(e) = buffer[BufferLayout::get_salt_length_start_index() .. BufferLayout::get_salt_length_end_index()]
-        .as_mut().write(&salt_length.to_be_bytes()) {
-            eprintln!("Error writing salt length: {}", e.to_string());
-            return Err(FencerErrorCode::OutputFileWriteError);
-        };
-
-    if let Err(e) = buffer[BufferLayout::get_m_cost_start_index() .. BufferLayout::get_m_cost_end_index()]
-        .as_mut().write(&params.m_cost().to_be_bytes()) {
-            eprintln!("Error writing m cost: {}", e.to_string());
-            return Err(FencerErrorCode::OutputFileWriteError);
-        };
-
-    if let Err(e) = buffer[BufferLayout::get_t_cost_start_index() .. BufferLayout::get_t_cost_end_index()]
-        .as_mut().write(&params.t_cost().to_be_bytes()) {
-            eprintln!("Error writing t cost: {}", e.to_string());
-            return Err(FencerErrorCode::OutputFileWriteError);
-        };
-
-    if let Err(e) = buffer[BufferLayout::get_p_cost_start_index() .. BufferLayout::get_p_cost_end_index()]
-        .as_mut().write(&params.p_cost().to_be_bytes()) {
-            eprintln!("Error writing p cost: {}", e.to_string());
-            return Err(FencerErrorCode::OutputFileWriteError);
-        };
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use tempfile::TempDir;
-    use std::path::PathBuf;
+    use std::{io::Read, path::PathBuf};
 
     #[test]
     fn full_run() {
@@ -539,12 +421,13 @@ mod tests {
             input_file: in_path.to_str().unwrap().to_owned(),
             output_file: Some(encryted_path.to_str().unwrap().to_owned()),
             force: false,
-            password: PASSWORD.to_owned(),
+            key: PASSWORD.to_owned(),
             command: Commands::Encrypt {
                 salt_length: DEFAULT_SALT_LENGTH,
                 memory_cost: None,
                 time_cost: None,
-                lanes: None
+                paralellism_cost: None,
+                chunk_length: 65536
             }
         }).expect("Encryption failed");
         assert!(std::fs::exists(&encryted_path).unwrap());
@@ -553,16 +436,15 @@ mod tests {
             input_file: encryted_path.to_str().unwrap().to_owned(),
             output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
             force: false,
-            password: PASSWORD.to_owned(),
+            key: PASSWORD.to_owned(),
             command: Commands::Decrypt {}
         }).expect("Decryption failed");
         assert!(std::fs::exists(&decrypted_path).unwrap());
 
-
-        same_content(&in_path, &decrypted_path);
+        assert!(same_content(&in_path, &decrypted_path));
     }
 
-    fn same_content(a: &PathBuf, b: &PathBuf) {
+    fn same_content(a: &PathBuf, b: &PathBuf) -> bool {
         let a_len = std::fs::metadata(a).unwrap().len();
         let mut a_content: Vec<u8> =  Vec::with_capacity(a_len as usize);
         let mut a_stream = File::open(a).unwrap();
@@ -573,6 +455,25 @@ mod tests {
         let mut b_stream = File::open(b).unwrap();
         b_stream.read_exact(&mut b_content).unwrap();
 
-        assert_eq!(a_content, b_content);
+        a_content == b_content
     }
+
+    // More tests for:
+    // --force and existing output file
+    // Missing input file
+    // Incompatible input file
+    // With increasing salt length, the output length should increase by the same amount
+    // Invalid Argon parameters
+    // Output of Argon2id's hash_password_into() should be very different
+    //   even if only a single bit of the password is swapped to ensure parameters are not written into output buffer
+    // With decreasing buffer size, the length of the output file should increase
+    // AES-GCM auth tag 16 bytes long?
+    // AES-GCM cipher should yield different ciphertexts,
+    //  even with the same nonce, key, and plaintext,
+    //  if the text it has encrypted before is 
+    
+    // For cyphers:
+    // AES-GCM nonce-incrementing (multithreaded?)
+    // XChaCha20-Poly1305
+    // STREAM
 }

@@ -1,0 +1,15 @@
+[package]
+name = "fencer_core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+argon2 = { version = "0.5.3", features = ["alloc"], default-features = false }
+rand_core = { version = "0.9.3", features = ["os_rng"], default-features = false }
+
+aes-gcm = { version = "0.10.3", features = ["aes", "alloc"], default-features = false }
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1
