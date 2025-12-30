@@ -15,20 +15,23 @@ use std::iter::Iterator;
 
 const AES_KEYLENGTH: usize = 32;
 
+pub enum AesGcmIncrementingNonceError {
+	IncorrectKeyLength,
+	ProcessingError
+}
+
 /// The generic SPACING parameter must equal the length of the auth tag that will be generated.
 pub fn encrypting_loop<const SPACING: usize>(
 	source: impl Iterator<Item = Box<[u8]>>,
 	callback: &dyn Fn(Box<[u8]>),
 	algorithm: Algorithm,
 	key: &[u8]
-) -> Result<(), ()> {
+) -> Result<(), AesGcmIncrementingNonceError> {
     eprintln!("Started encrypting loop.");
 	match algorithm {
 		Algorithm::AesGcmIncrementingNonce { mut nonce, chunk_len: _ } => {
 			if key.len() != AES_KEYLENGTH {
-				eprintln!("Key doesn't have the correct length for AES-GCM: Should be 32 bytes.\n
-					This is probably an implementation error.");
-				return Err(());
+				return Err(AesGcmIncrementingNonceError::IncorrectKeyLength);
 			}
 			let instance = Aes256Gcm::new(GenericArray::from_slice(key));
             eprintln!("Initialized encryption. Waiting for input...");
@@ -36,7 +39,7 @@ pub fn encrypting_loop<const SPACING: usize>(
 				let (data_buf, auth_tag_buf) = buf.split_at_mut(buf.len() - SPACING);
 				let auth_tag = instance.encrypt_in_place_detached(
 					GenericArray::from_slice(&nonce), &[0; 0], data_buf
-				).map_err(|e| { eprintln!("Error encrypting data: {}", e.to_string()); () } )?;
+				).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
 
 				auth_tag_buf.copy_from_slice(&auth_tag);
 
@@ -55,14 +58,12 @@ pub fn decrypting_loop<const SPACING: usize>(
 	callback: &dyn Fn(Box<[u8]>),
 	algorithm: Algorithm,
 	key: &[u8]
-) -> Result<(), ()> {
+) -> Result<(), AesGcmIncrementingNonceError> {
     eprintln!("Started decrypting loop");
 	match algorithm {
 		Algorithm::AesGcmIncrementingNonce { mut nonce, chunk_len: _ } => {
 			if key.len() != AES_KEYLENGTH {
-				eprintln!("Key doesn't have the correct length for AES-GCM: Should be 32 bytes.");
-				eprintln!("\tThis is probably an implementation error.");
-				return Err(());
+				return Err(AesGcmIncrementingNonceError::IncorrectKeyLength);
 			}
 			let instance = Aes256Gcm::new(GenericArray::from_slice(key));
 			for mut buf in source {
@@ -72,7 +73,7 @@ pub fn decrypting_loop<const SPACING: usize>(
 				let (data_buf, auth_tag_buf) = buf.split_at_mut(splindex);
 				instance.decrypt_in_place_detached(
 					GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
-				).map_err(|e| { eprintln!("Error decrypting data: {}", e.to_string()); () } )?;
+				).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
 				
 				callback(buf);
 

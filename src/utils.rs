@@ -1,6 +1,13 @@
 use std::{fs::File, io::Write, sync::mpsc::{Receiver, SyncSender}};
 
-use fencer_core::{CoreError, truncate_box};
+use fencer_core::truncate_box;
+
+pub enum ReadingLoopError {
+	BufSend,
+	BufRecv,
+	FileReadError,
+	Overread
+}
 
 /// When initializing the cycle by first sending from the main thread,
 /// make sure to delete the sender afterwards so only the writing end can still send!
@@ -22,49 +29,47 @@ pub fn reading_loop<const SPACING: usize>(
 	transmitter_to_processing_thread: SyncSender<Box<[u8]>>,
 	mut in_file: File
 
-) -> Result<(), CoreError> {
+) -> Result<(), ReadingLoopError> {
 	eprintln!("Started reading loop");
 	loop {
 		eprintln!("Reading thread waiting for buffer.");
-		let mut buf = match receiver_from_writing_thread.recv() {
-			Ok(val) => val,
-			Err(e) => {
-				eprintln!("Writing thread has hung up before reading thread: {}.\nThis should not happen.", e.to_string());
-				return Err(CoreError::ReadThreadRecvError);
-			}
-		};
+		let mut buf = receiver_from_writing_thread.recv().map_err(|e| {
+			eprintln!("Writing thread has hung up before reading thread: {}.\nThis should not happen.", e.to_string());
+			ReadingLoopError::BufRecv
+		})?;
 
 		eprintln!("Reading thread received buffer of length {}. Filling with data from file...", buf.len());
 
 		let end_index = buf.len() - SPACING; // We only write to part of the buffer and leave some space for the tag
-		let bytes_read = match read_up_to(&mut in_file, &mut buf[..end_index]) {
-			Ok(bytes_read) => bytes_read,
-			Err(e) =>  {
-				eprintln!("Error trying to read file: {}", e.to_string());
-				return Err(CoreError::ReadError);
-			},
-		};
+		let bytes_read = read_up_to(&mut in_file, &mut buf[..end_index]).map_err(|e| {
+			eprintln!("Error trying to read file: {}", e.to_string());
+			ReadingLoopError::FileReadError
+		})?;
 
 		eprintln!("Reading thread has filled buffer. Sending...");
 		
 		if bytes_read == end_index { // We have not yet reached EOF - most likely
 			if let Err(e) = transmitter_to_processing_thread.send(buf) {
 				eprintln!("Reading thread could not send buffer to processing thread: {}\nSomething has gone wrong.", e.to_string());
-				return Err(CoreError::ReadThreadSendError);
+				return Err(ReadingLoopError::BufSend);
 			}
 		} else if bytes_read < end_index { // We have reached EOF - possible
 			eprintln!("Reading thread reached EOF.");
 			if let Err(e) = transmitter_to_processing_thread.send(truncate_box::<u8>(buf, bytes_read + SPACING)) {
 				eprintln!("Reading thread could not send the last buffer to processing thread: {}", e.to_string());
 				eprintln!("\tDang, we almost made it.");
-				return Err(CoreError::ReadThreadSendError);
+				return Err(ReadingLoopError::BufSend);
 			}
 			return Ok(());
 		} else { // Should never happen
 			eprintln!("Read thread has read more bytes into the buffer than fit into it.");
-			return Err(CoreError::Overread);
+			return Err(ReadingLoopError::Overread);
 		}
 	}
+}
+
+pub enum WritingLoopError {
+	FileWriteError
 }
 
 /// The generic SPACING parameter determines the amount of bytes at the end of a buffer that should be ignored,
@@ -73,7 +78,7 @@ pub fn writing_loop<const SPACING: usize>(
 	receiver_from_processing_thread: Receiver<Box<[u8]>>,
 	transmitter_to_reading_thread: SyncSender<Box<[u8]>>,
 	mut out_file: File
-) -> Result<(), ()> {
+) -> Result<(), WritingLoopError> {
 	eprintln!("Started writing loop.");
 	loop {
 		eprintln!("Writing thread waiting for buffer.");
@@ -89,7 +94,7 @@ pub fn writing_loop<const SPACING: usize>(
 
 		if let Err(e) = out_file.write_all(&(buf.as_ref()[..buf.len() - SPACING])) {
 			eprintln!("Error in writing thread: {}", e.to_string());
-			return Err(());
+			return Err(WritingLoopError::FileWriteError);
 		}
 		
 		eprintln!("Writing thread has written. Sending buffer.");

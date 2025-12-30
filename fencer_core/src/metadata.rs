@@ -1,4 +1,4 @@
-use crate::utils::*;
+use crate::{CoreError, utils::*};
 
 // Buffer structure
 // ----------------------------------------------
@@ -45,11 +45,11 @@ pub enum HashFunction {
     }
 }
 impl ByteSerializable for HashFunction {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, ()> where Self: Sized {
-		let mut version = gen_boxed_slice::<u8>(1);
-		if let Err(_) = src.fill_buf(version.as_mut()) {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
+		let mut version = [0u8; 1];
+		if let Err(_) = src.fill_buf(&mut version) {
 			eprintln!("Insufficient data to determine type of hash function.");
-			return Err(());
+			return Err(CoreError::Deserialize_InsufficientData_HashFunction_Type);
 		};
 		match unsafe { version.get_unchecked(0) } {
 			0 => Ok(HashFunction::None),
@@ -57,7 +57,7 @@ impl ByteSerializable for HashFunction {
 				let mut params_buf = gen_boxed_slice::<u8>(13);
 				if let Err(_) = src.fill_buf(params_buf.as_mut()) {
 					eprintln!("Insufficient data to determine parameters for Argon2id.");
-					return Err(());
+					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Params);
 				}
 
 				let salt_len = u8::from_slice(unsafe { params_buf.get_unchecked(12..13) }).unwrap();
@@ -65,7 +65,7 @@ impl ByteSerializable for HashFunction {
 				let mut salt_buf = gen_boxed_slice::<u8>(salt_len as usize);
 				if let Err(_) = src.fill_buf(salt_buf.as_mut()) {
 					eprintln!("Salt length has been read, but data is insufficient.");
-					return Err(());
+					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt);
 				}
 
 				Ok(HashFunction::Argon2id {
@@ -77,7 +77,7 @@ impl ByteSerializable for HashFunction {
 			},
 			_ => {
 				eprintln!("Invalid type of hash function.");
-				Err(())
+				Err(CoreError::Deserialize_InvalidData_HashFunction_InvalidType)
 			}
 		}
 	}
@@ -90,10 +90,10 @@ impl ByteSerializable for HashFunction {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), ()> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
 			eprintln!("Buffer length insufficient to write hash function.");
-			return Err(());
+			return Err(CoreError::Serialize_BufferTooShort_HashFunction);
 		}
 
 		match self {
@@ -103,10 +103,11 @@ impl ByteSerializable for HashFunction {
 			HashFunction::Argon2id { m_cost, t_cost, p_cost, salt } => {
 				unsafe { // We know these are safe since we have checked the length of buf above
 					*(buf.get_unchecked_mut(0)) = 1;
-					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| ())?;
-					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| ())?;
-					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| ())?;
-					(salt.len() as u8).write_to_slice(buf.get_unchecked_mut(13..14)).map_err(|_| ())?; // Salt length can't exceed 255
+					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
+					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
+					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
+					(salt.len() as u8).write_to_slice(buf.get_unchecked_mut(13..14))
+						.map_err(|_| CoreError::Serialize_SliceError_HashFunction)?; // Salt length can't exceed 255
 					buf.get_unchecked_mut(14..self.buf_len()).copy_from_slice(salt);
 				}
 			}
@@ -126,18 +127,18 @@ pub enum Algorithm {
 	}
 }
 impl ByteSerializable for Algorithm {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, ()> where Self: Sized {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut version = gen_boxed_slice::<u8>(1);
 		if let Err(_) = src.fill_buf(version.as_mut()) {
 			eprintln!("Insufficient data to determine type of algorithm.");
-			return Err(());
+			return Err(CoreError::Deserialize_InsufficientData_Algorithm_Type);
 		};
 		match unsafe { version.get_unchecked(0) } {
 			0 => {
 				let mut buf = gen_boxed_slice::<u8>(AES_NONCE_LEN + size_of::<ChunkLenType>());
 				if let Err(_) = src.fill_buf(buf.as_mut()) {
 					eprintln!("Insufficient data to specify AesGcmIncrementingNonce algorithm.");
-					return Err(());
+					return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data);
 				}
 				let mut nonce = [0u8; AES_NONCE_LEN]; // Unnecessary write
 				nonce.copy_from_slice(buf.get(..AES_NONCE_LEN).unwrap());
@@ -149,8 +150,8 @@ impl ByteSerializable for Algorithm {
 				})
 			},
 			_ => {
-				eprintln!("invalid type of algorithm.");
-				Err(())
+				eprintln!("Invalid type of algorithm.");
+				Err(CoreError::Deserialize_InvalidData_Algorithm_InvalidType)
 			}
 		}
 	}
@@ -161,10 +162,10 @@ impl ByteSerializable for Algorithm {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), ()> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
 			eprintln!("Buffer length insufficient to write algorithm.");
-			return Err(());
+			return Err(CoreError::Serialize_BufferTooShort_Algorithm);
 		}
 		match self {
 			Algorithm::AesGcmIncrementingNonce { nonce, chunk_len } => {
@@ -173,7 +174,7 @@ impl ByteSerializable for Algorithm {
 				unsafe { buf.get_unchecked_mut(..AES_NONCE_LEN) }.copy_from_slice(nonce);
 				chunk_len.write_to_slice(
 					unsafe { buf.get_unchecked_mut(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>()) }
-				).map_err(|_| ())?;
+				).map_err(|_| CoreError::Serialize_SliceError_Algorithm)?;
 				Ok(())
 			}
 		}
@@ -190,7 +191,7 @@ pub enum Metadata {
 }
 
 impl Metadata {
-	pub fn to_buf(&self) -> Result<Box<[u8]>, ()> {
+	pub fn to_buf(&self) -> Result<Box<[u8]>, CoreError> {
 		match self {
 			Metadata::V0 { confirmation, kdf, algorithm } => {
 				const V_BEGIN: usize = 0;
@@ -204,7 +205,8 @@ impl Metadata {
 				let len = algo_end;
 				let mut buf = gen_boxed_slice(len);
 				unsafe { // These are safe since we've just initialized buf with enough length
-					0u8.write_to_slice(buf.get_unchecked_mut(V_BEGIN .. V_END)).map_err(|_| ())?;
+					0u8.write_to_slice(buf.get_unchecked_mut(V_BEGIN .. V_END))
+						.map_err(|_| CoreError::Serialize_SliceError_Metadata)?;
 					confirmation.into_buf(buf.get_unchecked_mut(CONF_BEGIN .. conf_end))?;
 					kdf.into_buf(buf.get_unchecked_mut(kdf_begin .. kdf_end))?;
 					algorithm.into_buf(buf.get_unchecked_mut(algo_begin .. algo_end))?;
@@ -215,9 +217,9 @@ impl Metadata {
 	}
 
 	/// This function is guaranteed to only read as many bytes from the Source as it actually uses.
-	pub fn from_source(src: &mut dyn Source<u8>) -> Result<Self, ()> where Self: Sized {
+	pub fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut version = [0u8; 1];
-		src.fill_buf(&mut version)?;
+		src.fill_buf(&mut version).map_err(|_| CoreError::Deserialize_InsufficientData_Metadata_Version)?;
 		match unsafe { *(version.get_unchecked(0)) } {
 			0 => {
 				let confirmation = HashFunction::from_source(src)?;
@@ -225,9 +227,9 @@ impl Metadata {
 				let algo = Algorithm::from_source(src)?;
 				Ok(Metadata::V0 { confirmation: confirmation, kdf: kdf, algorithm: algo })
 			},
-			_ => {
+			n => {
 				eprintln!("Cannot construct Metadata: Invalid version.");
-				Err(())
+				Err(CoreError::Deserialize_InvalidData_Metadata_IncompatibleVersion(0, n))
 			}
 		}
 	}

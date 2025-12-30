@@ -1,5 +1,7 @@
 use std::{array::TryFromSliceError, fs::File, io::{Error, Read, Write}, slice::from_raw_parts_mut};
 
+use crate::CoreError;
+
 pub trait ToAndFromBytes {
 	fn write_to_slice(&self, slice: &mut [u8]) -> Result<usize, Error>;
 	fn from_slice(slice: &[u8]) -> Result<Self, TryFromSliceError> where Self: Sized;
@@ -28,11 +30,11 @@ impl<'a, T> DrainingSlice<'a, T> where T: Copy {
 
 pub trait ByteSerializable {
 	/// Constructs the struct from a Source<u8>, if possible. Will advance the source.
-    fn from_source(src: &mut dyn Source<u8>) -> Result<Self, ()> where Self: Sized;
+    fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized;
 	/// The length a buffer (u8 slice) would have to have to be able to hold this struct.
 	fn buf_len(&self) -> usize;
 	/// Serializes the struct into a buffer. To see the length this buffer will have to have, see `buf_len()`.
-    fn into_buf(&self, buf: &mut [u8]) -> Result<(), ()>;
+    fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError>;
 }
 
 /// Like an Iterator, except it can sometimes provide multiple values at once in a more efficient way.

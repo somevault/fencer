@@ -8,7 +8,7 @@ fencer_core = { path = "fencer_core" }
 
 aes-gcm = { version = "0.10.3", features = ["aes", "alloc"], default-features = false }
 argon2 = { version = "0.5.3", features = ["alloc"], default-features = false }
-clap = { version = "4.5.53", features = ["derive", "color", "error-context", "help", "std", "suggestions", "usage"], default-features = false}
+clap = { version = "4.5.53", features = ["derive", "color", "error-context", "help", "std", "suggestions", "usage"], default-features = false }
 rand_core = { version = "0.9.3", features = ["os_rng"], default-features = false }
 
 [dev-dependencies]

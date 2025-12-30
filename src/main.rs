@@ -66,14 +66,19 @@ enum Commands {
     Decrypt {}
 }
 
-#[cfg_attr(test, derive(Debug))]
+#[allow(non_camel_case_types)]
+#[derive(Debug)]
 enum FencerErrorCode {
+    // 0 - Success
+    // 2 - clap error
+
+    // I/O Errors
     InputFileMissing = 0x10,
     InputFileMaybeMissing = 0x11,
-    InputFileMetadataError = 0x12,
+    //InputFileMedadataError = 0x12,
     InputFileOpenError = 0x18,
-    InputFileReadError = 0x19,
-    InputFileIncompatibleVersion = 0x1a,
+    //InputFileReadError = 0x19,
+    //InputFileIncompatibleVersion = 0x1a,
     InputFileMissingKDF = 0x1b,
 
     OutputFileExists = 0x20,
@@ -82,21 +87,71 @@ enum FencerErrorCode {
     OutputFileWriteError = 0x29,
 
     MetadataError = 0x30,
-    MetadataSerializeError = 0x31,
+    //MetadataSerializeError = 0x31,
 
     // For clarity, do not use any exit codes also used by the BSD sysexits (0x40 - 0x4e)
 
     ArgonParameterError = 0x50,
     ArgonError = 0x5f,
 
-    AesError = 0x6f,
+    // Miscellaneous - 0x6x
+    // Do not use 0x65 (101), as it is the code returned when the program panics
+    RngError = 0x60,
 
-    NotImplementedError = 0x70,
+    //AesError = 0x6f,
 
-    // Miscellaneous
-    RngError = 0xf0,
-    ImplementationError = 0xfe, // For stuff that should never logically happen
-    UnknownError = 0xff
+    // Do not use 0x7e (126) - 0x9f (128 + 31), since those are somewhat standardized (https://tldp.org/LDP/abs/html/exitcodes.html)
+
+    // Maybe split (de)serialization errors into where they occurred?
+    // So "KDF" or "Checksum" instead of "HashFunction"
+
+    // Serialization Errors - 0xax
+    Serialization_SliceError_Metadata = 0xa0,
+    Serialization_SliceError_HashFunction = 0xa1,
+    Serialization_SliceError_Algorithm = 0xa2,
+    Serialization_BufferTooShort_HashFunction = 0xa3,
+    Serialization_BufferTooShort_Algorithm = 0xa4,
+    
+    // Deserialization Errors - 0xbx
+    Deserialization_InsufficientData_Metadata_Version = 0xb0,
+    Deserialization_InsufficientData_HashFunction_Type = 0xb1,
+    Deserialization_InsufficientData_HashFunction_Internal = 0xb2,
+    Deserialization_InsufficientData_Algorithm_Type = 0xb3,
+    Deserialization_InsufficientData_Algorithm_Internal = 0xb4,
+
+    Deserialization_InvalidData_Metadata_IncompatibleVersion = 0xb8,
+    Deserialization_InvalidData_HashFunction_InvalidType = 0xb9,
+    Deserialization_InvalidData_Algorithm_InvalidType = 0xba,
+
+    // Miscellaneous - 0xfx
+    // Do not use 0xff (255)
+    InputTooOld = 0xf0,
+    InputTooNew = 0xf1,
+    NotImplemented = 0xfe
+}
+impl FencerErrorCode {
+    const fn from_core_error(e: CoreError) -> Self {
+        match e {
+            CoreError::Serialize_SliceError_Metadata => Self::Serialization_SliceError_Metadata,
+            CoreError::Serialize_SliceError_HashFunction => Self::Serialization_SliceError_HashFunction,
+            CoreError::Serialize_SliceError_Algorithm => Self::Serialization_SliceError_Algorithm,
+            CoreError::Serialize_BufferTooShort_HashFunction => Self::Serialization_BufferTooShort_HashFunction,
+            CoreError::Serialize_BufferTooShort_Algorithm => Self::Serialization_BufferTooShort_Algorithm,
+            CoreError::Deserialize_InsufficientData_Metadata_Version => Self::Deserialization_InsufficientData_Metadata_Version,
+            CoreError::Deserialize_InsufficientData_HashFunction_Type => Self::Deserialization_InsufficientData_HashFunction_Type,
+            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Params => Self::Deserialization_InsufficientData_HashFunction_Internal,
+            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt => Self::Deserialization_InsufficientData_HashFunction_Internal,
+            CoreError::Deserialize_InsufficientData_Algorithm_Type => Self::Deserialization_InsufficientData_Algorithm_Type,
+            CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data => Self::Deserialization_InsufficientData_Algorithm_Internal,
+            CoreError::Deserialize_InvalidData_Metadata_IncompatibleVersion(program_version, data_version) => {
+                if program_version < data_version { Self::InputTooNew }
+                else if program_version > data_version { Self::InputTooOld }
+                else { panic!("Returned incompatible version error, but the versions of the program and the data do match!") }
+            },
+            CoreError::Deserialize_InvalidData_HashFunction_InvalidType => Self::Deserialization_InvalidData_HashFunction_InvalidType,
+            CoreError::Deserialize_InvalidData_Algorithm_InvalidType => Self::Deserialization_InvalidData_Algorithm_InvalidType,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -166,9 +221,9 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 FencerErrorCode::OutputFileCreateError
             })?;
 
-            let metadata_data = metadata.to_buf().map_err(|_| {
+            let metadata_data = metadata.to_buf().map_err(|e| {
                 eprintln!("Error serializing metadata (this should not happen).");
-                FencerErrorCode::MetadataSerializeError
+                FencerErrorCode::from_core_error(e)
             })?;
 
             output_stream.write(metadata_data.as_ref()).map_err(|e| {
@@ -201,9 +256,25 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 writing_loop::<0>(from_proc_thread, to_reading_thread, output_stream)
             }).unwrap();
 
-            read_handle.join().expect("Reading thread should not panic.").expect("Reading thread should not return Err.");
-            proc_handle.join().expect("Encryption thread should not panic.").expect("Encryption thread should not return Err.");
-            write_handle.join().expect("Writing thread should not panic.").expect("Writing thread should not return Err.");
+            read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
+                match e {
+                    ReadingLoopError::BufSend => todo!(),
+                    ReadingLoopError::BufRecv => todo!(),
+                    ReadingLoopError::FileReadError => todo!(),
+                    ReadingLoopError::Overread => todo!(),
+                }
+            });
+            proc_handle.join().expect("Encryption thread should not panic.").map_err(|e| {
+                match e {
+                    AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
+                    AesGcmIncrementingNonceError::ProcessingError => todo!(),
+                }
+            });
+            write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
+                match e {
+                    WritingLoopError::FileWriteError => todo!(),
+                }
+            });
 
             eprintln!("Done");
 
@@ -227,8 +298,9 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let metadata = Metadata::from_source(&mut input_stream).map_err(|e| {
+                let e = FencerErrorCode::from_core_error(e);
                 eprintln!("Error constructing metadata: {:?}", e);
-                FencerErrorCode::MetadataError
+                e
             })?;
 
             let output_stream = File::create(&output_file).map_err(|e| {
@@ -242,7 +314,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                         HashFunction::None => {},
                         HashFunction::Argon2id { m_cost: _, t_cost: _, p_cost: _, salt: _ } => {
                             eprintln!("Key checking is not yet implemented.");
-                            return Err(FencerErrorCode::NotImplementedError);
+                            return Err(FencerErrorCode::NotImplemented);
                         },
                     }
 
@@ -309,9 +381,25 @@ fn decrypt(algo: Algorithm, input_stream: File, output_stream: File, key: [u8; 3
                 writing_loop::<16>(from_proc_thread, to_reading_thread, output_stream)
             }).unwrap();
 
-            read_handle.join().expect("Reading thread should not panic.").expect("Reading thread should not return Err.");
-            proc_handle.join().expect("Decryption thread should not panic.").expect("Decryption thread should not return Err.");
-            write_handle.join().expect("Writing thread should not panic.").expect("Writing thread should not return Err.");
+            read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
+                match e {
+                    ReadingLoopError::BufSend => todo!(),
+                    ReadingLoopError::BufRecv => todo!(),
+                    ReadingLoopError::FileReadError => todo!(),
+                    ReadingLoopError::Overread => todo!(),
+                }
+            });
+            proc_handle.join().expect("Decryption thread should not panic.").map_err(|e| {
+                match e {
+                    AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
+                    AesGcmIncrementingNonceError::ProcessingError => todo!(),
+                }
+            });
+            write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
+                match e {
+                    WritingLoopError::FileWriteError => todo!(),
+                }
+            });
         },
     }
     Ok(())
