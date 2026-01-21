@@ -68,8 +68,6 @@ pub fn decrypting_loop<const SPACING: usize>(
 			let instance = Aes256Gcm::new(GenericArray::from_slice(key));
 			for mut buf in source {
 				let splindex = buf.len() - SPACING;
-				eprintln!("Decrypting thread received buffer of length {}. Since spacing is {}, it will be split at {}",
-					buf.len(), SPACING, splindex);
 				let (data_buf, auth_tag_buf) = buf.split_at_mut(splindex);
 				instance.decrypt_in_place_detached(
 					GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
