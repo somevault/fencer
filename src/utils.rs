@@ -30,15 +30,15 @@ pub fn reading_loop<const SPACING: usize>(
 	mut in_file: File
 
 ) -> Result<(), ReadingLoopError> {
-	eprintln!("Started reading loop");
+	// eprintln!("Started reading loop");
 	loop {
-		eprintln!("Reading thread waiting for buffer.");
+		// eprintln!("Reading thread waiting for buffer.");
 		let mut buf = receiver_from_writing_thread.recv().map_err(|e| {
 			eprintln!("Writing thread has hung up before reading thread: {}.\nThis should not happen.", e.to_string());
 			ReadingLoopError::BufRecv
 		})?;
 
-		eprintln!("Reading thread received buffer of length {}. Filling with data from file...", buf.len());
+		// eprintln!("Reading thread received buffer of length {}. Filling with data from file...", buf.len());
 
 		let end_index = buf.len() - SPACING; // We only write to part of the buffer and leave some space for the tag
 		let bytes_read = read_up_to(&mut in_file, &mut buf[..end_index]).map_err(|e| {
@@ -46,7 +46,7 @@ pub fn reading_loop<const SPACING: usize>(
 			ReadingLoopError::FileReadError
 		})?;
 
-		eprintln!("Reading thread has filled buffer. Sending...");
+		// eprintln!("Reading thread has filled buffer. Sending...");
 		
 		if bytes_read == end_index { // We have not yet reached EOF - most likely
 			if let Err(e) = transmitter_to_processing_thread.send(buf) {
@@ -79,9 +79,9 @@ pub fn writing_loop<const SPACING: usize>(
 	transmitter_to_reading_thread: SyncSender<Box<[u8]>>,
 	mut out_file: File
 ) -> Result<(), WritingLoopError> {
-	eprintln!("Started writing loop.");
+	// eprintln!("Started writing loop.");
 	loop {
-		eprintln!("Writing thread waiting for buffer.");
+		// eprintln!("Writing thread waiting for buffer.");
 		let buf = match receiver_from_processing_thread.recv() {
 			Ok(val) => val,
 			Err(e) => { // This is OK; it just means we're done. Needs to happen eventually.
@@ -90,14 +90,14 @@ pub fn writing_loop<const SPACING: usize>(
 			}
 		};
 
-		eprintln!("Writing thread received buffer. Writing...");
+		// eprintln!("Writing thread received buffer. Writing...");
 
 		if let Err(e) = out_file.write_all(&(buf.as_ref()[..buf.len() - SPACING])) {
 			eprintln!("Error in writing thread: {}", e.to_string());
 			return Err(WritingLoopError::FileWriteError);
 		}
 		
-		eprintln!("Writing thread has written. Sending buffer.");
+		// eprintln!("Writing thread has written. Sending buffer.");
 
 		if let Err(e) = transmitter_to_reading_thread.send(buf) {
 			eprintln!("Writing thread could not send buffer to be repurposed by reading thread: {}", e.to_string());

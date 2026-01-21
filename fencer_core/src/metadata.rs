@@ -1,4 +1,4 @@
-use crate::{CoreError, utils::*};
+// Serialization and deserialization of parameters.
 
 // Buffer structure
 // ----------------------------------------------
@@ -15,6 +15,8 @@ use crate::{CoreError, utils::*};
 // 1 - Algorithm version
 // ? - Algorithm data (nonces, auth tags...)
 // ? - Ciphertext
+
+use crate::{CoreError, utils::*};
 
 /// Hash / key derivation functions.
 /// These are used to derive the final key from the password before encrypting/decrypting,
@@ -54,15 +56,15 @@ impl ByteSerializable for HashFunction {
 		match unsafe { version.get_unchecked(0) } {
 			0 => Ok(HashFunction::None),
 			1 => {
-				let mut params_buf = gen_boxed_slice::<u8>(13);
-				if let Err(_) = src.fill_buf(params_buf.as_mut()) {
+				let mut params_buf = [0u8; 13];
+				if let Err(_) = src.fill_buf(&mut params_buf) {
 					eprintln!("Insufficient data to determine parameters for Argon2id.");
 					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Params);
 				}
 
 				let salt_len = u8::from_slice(unsafe { params_buf.get_unchecked(12..13) }).unwrap();
 
-				let mut salt_buf = gen_boxed_slice::<u8>(salt_len as usize);
+				let mut salt_buf = vec![0; salt_len as usize].into_boxed_slice();
 				if let Err(_) = src.fill_buf(salt_buf.as_mut()) {
 					eprintln!("Salt length has been read, but data is insufficient.");
 					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt);
@@ -128,15 +130,15 @@ pub enum Algorithm {
 }
 impl ByteSerializable for Algorithm {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
-		let mut version = gen_boxed_slice::<u8>(1);
-		if let Err(_) = src.fill_buf(version.as_mut()) {
+		let mut version = [0u8; 1];
+		if let Err(_) = src.fill_buf(&mut version) {
 			eprintln!("Insufficient data to determine type of algorithm.");
 			return Err(CoreError::Deserialize_InsufficientData_Algorithm_Type);
 		};
 		match unsafe { version.get_unchecked(0) } {
 			0 => {
-				let mut buf = gen_boxed_slice::<u8>(AES_NONCE_LEN + size_of::<ChunkLenType>());
-				if let Err(_) = src.fill_buf(buf.as_mut()) {
+				let mut buf = [0u8; AES_NONCE_LEN + size_of::<ChunkLenType>()];
+				if let Err(_) = src.fill_buf(&mut buf) {
 					eprintln!("Insufficient data to specify AesGcmIncrementingNonce algorithm.");
 					return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data);
 				}
@@ -203,7 +205,7 @@ impl Metadata {
 				let algo_begin = kdf_end;
 				let algo_end = algo_begin + algorithm.buf_len();
 				let len = algo_end;
-				let mut buf = gen_boxed_slice(len);
+				let mut buf = vec![0u8; len].into_boxed_slice();
 				unsafe { // These are safe since we've just initialized buf with enough length
 					0u8.write_to_slice(buf.get_unchecked_mut(V_BEGIN .. V_END))
 						.map_err(|_| CoreError::Serialize_SliceError_Metadata)?;

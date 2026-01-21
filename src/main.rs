@@ -6,12 +6,10 @@ use rand_core::{OsRng, TryRngCore};
 
 use fencer_core::*;
 
-use crate::utils::*;
+use crate::{constants::ArgonSaltLenType, utils::*};
 
 mod utils;
-
-// Clap things
-const DEFAULT_SALT_LENGTH: u8 = 16;
+mod constants;
 
 /// Simple utility to password-encrypt files using AES-GCM, with a key derived using Argon2id.
 #[derive(Parser, Debug)]
@@ -33,6 +31,10 @@ struct Args {
     #[arg(global=true, short, long, required=false)]
     key: String,
 
+    /// Total number of buffers passed between the threads. Default: 16.
+    #[arg(global=true, long, required=false, default_value_t=constants::DEFAULT_BUF_COUNT)]
+    buf_count: constants::BufCountType,
+
     #[command(subcommand)]
     command: Commands
 }
@@ -42,8 +44,8 @@ enum Commands {
     /// Encrypts a file
     Encrypt {
         /// Length of the randomly generated salt Argon2 uses to derive the key from the password, in bytes
-        #[arg(short, long, default_value_t = DEFAULT_SALT_LENGTH)]
-        salt_length: u8,
+        #[arg(short, long, default_value_t = constants::DEFAULT_ARGON_SALT_LENGTH)]
+        salt_length: ArgonSaltLenType,
 
         /// Memory cost for Argon2
         #[arg(short, long)]
@@ -58,8 +60,8 @@ enum Commands {
         paralellism_cost: Option<u32>,
 
         /// Length (in bytes) of the blocks that are encrypted / decrypted at once.
-        #[arg(short, long)]
-        chunk_length: u32,
+        #[arg(short, long, default_value_t = constants::DEFAULT_CHUNK_LENGTH)]
+        chunk_length: constants::ChunkLenType,
     },
 
     /// Decrypts a file
@@ -180,7 +182,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 return Err(FencerErrorCode::InputFileMissing);
             };
 
-            let mut argon2id_salt = gen_boxed_slice::<u8>(salt_length as usize);
+            let mut argon2id_salt = vec![0u8; salt_length as usize].into_boxed_slice();
             let mut argon_output = [0u8; 32];
 
             let (m_cost, t_cost, p_cost) = gen_argon2id_key_with_random_salt(
@@ -231,22 +233,27 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 FencerErrorCode::OutputFileWriteError
             })?;
 
-            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
-            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
-            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
+            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
+            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
+            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
 
             let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
                 reading_loop::<16>(from_writing_thread, to_proc_thread, input_stream)
             }).unwrap();
+
             // We need to send the initial buffers into the system
-            for _ in 1..16 {
-                let buf = gen_boxed_slice::<u8>(chunk_length as usize);
-                to_reading_thread.send(buf).unwrap();
+            for _ in 1..args.buf_count {
+                let buf = vec![0u8; chunk_length as usize].into_boxed_slice();
+                to_reading_thread.send(buf).unwrap_or_else(|e| {
+                    eprintln!("Sending initial buffer to reading thread failed: {}", e);
+                    eprintln!("This could be due to the reading thread already having reached EOF.");
+                    eprintln!("The program will continue as normal.");
+                });
             }
 
             let proc_handle = Builder::new().name("Encrypting thread".to_owned()).spawn(move || {
                 encrypting_loop::<16>(from_reading_thread.iter(), &|buf| {
-                    eprintln!("Encrypting callback called");
+                    // eprintln!("Encrypting callback called");
                     to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
                 },
                 algo, &argon_output)
@@ -276,9 +283,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 }
             });
 
-            eprintln!("Done");
-
-            return Ok(());
+            Ok(())
         },
 
         Commands::Decrypt {} => {
@@ -339,70 +344,63 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                         },
                     };
                     
-                    decrypt(algorithm, input_stream, output_stream, key)?;
+                    match algorithm {
+                        Algorithm::AesGcmIncrementingNonce { nonce: _, chunk_len } => {
+                            eprintln!("Starting decryption with chunk length of {}", chunk_len);
+
+                            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
+                            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
+                            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(args.buf_count as usize);
+
+                            let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
+                                reading_loop::<0>(from_writing_thread, to_proc_thread, input_stream)
+                            }).unwrap();
+
+                            // We need to send the initial buffers into the system
+                            for _ in 1..args.buf_count {
+                                let buf = vec![0u8; chunk_len as usize].into_boxed_slice();
+                                to_reading_thread.send(buf).unwrap();
+                            }
+
+                            let proc_handle = Builder::new().name("Decrypting thread".to_owned()).spawn(move || {
+                                decrypting_loop::<16>(from_reading_thread.iter(), &|buf| {
+                                    to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
+                                },
+                                algorithm, &key)
+                            }).unwrap();
+
+                            let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
+                                writing_loop::<16>(from_proc_thread, to_reading_thread, output_stream)
+                            }).unwrap();
+
+                            read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
+                                match e {
+                                    ReadingLoopError::BufSend => todo!(),
+                                    ReadingLoopError::BufRecv => todo!(),
+                                    ReadingLoopError::FileReadError => todo!(),
+                                    ReadingLoopError::Overread => todo!(),
+                                }
+                            });
+                            proc_handle.join().expect("Decryption thread should not panic.").map_err(|e| {
+                                match e {
+                                    AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
+                                    AesGcmIncrementingNonceError::ProcessingError => todo!(),
+                                }
+                            });
+                            write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
+                                match e {
+                                    WritingLoopError::FileWriteError => todo!(),
+                                }
+                            });
+                        },
+                    }
 
                 }
             }
 
-            eprintln!("Done");
-            return Ok(());
+            Ok(())
         }
     }
-}
-
-// Avoid excessive nesting
-fn decrypt(algo: Algorithm, input_stream: File, output_stream: File, key: [u8; 32]) -> Result<(), FencerErrorCode> {
-    match algo {
-        Algorithm::AesGcmIncrementingNonce { nonce: _, chunk_len } => {
-            eprintln!("Starting decryption with chunk length of {}", chunk_len);
-            let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
-            let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
-            let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(16);
-
-            let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
-                reading_loop::<0>(from_writing_thread, to_proc_thread, input_stream)
-            }).unwrap();
-
-            // We need to send the initial buffers into the system
-            for _ in 1..16 {
-                let buf = gen_boxed_slice::<u8>(chunk_len as usize);
-                to_reading_thread.send(buf).unwrap();
-            }
-
-            let proc_handle = Builder::new().name("Decrypting thread".to_owned()).spawn(move || {
-                decrypting_loop::<16>(from_reading_thread.iter(), &|buf| {
-                    eprintln!("Decrypting callback called");
-                    to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
-                },
-                algo, &key)
-            }).unwrap();
-
-            let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
-                writing_loop::<16>(from_proc_thread, to_reading_thread, output_stream)
-            }).unwrap();
-
-            read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
-                match e {
-                    ReadingLoopError::BufSend => todo!(),
-                    ReadingLoopError::BufRecv => todo!(),
-                    ReadingLoopError::FileReadError => todo!(),
-                    ReadingLoopError::Overread => todo!(),
-                }
-            });
-            proc_handle.join().expect("Decryption thread should not panic.").map_err(|e| {
-                match e {
-                    AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
-                    AesGcmIncrementingNonceError::ProcessingError => todo!(),
-                }
-            });
-            write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
-                match e {
-                    WritingLoopError::FileWriteError => todo!(),
-                }
-            });
-        },
-    }
-    Ok(())
 }
 
 /// Writes the generated key into output_buf and returns the normalized m_cost, t_cost and p_cost
@@ -510,12 +508,13 @@ mod tests {
             output_file: Some(encryted_path.to_str().unwrap().to_owned()),
             force: false,
             key: PASSWORD.to_owned(),
+            buf_count: 16,
             command: Commands::Encrypt {
-                salt_length: DEFAULT_SALT_LENGTH,
+                salt_length: constants::DEFAULT_ARGON_SALT_LENGTH,
                 memory_cost: None,
                 time_cost: None,
                 paralellism_cost: None,
-                chunk_length: 65536
+                chunk_length: constants::DEFAULT_CHUNK_LENGTH
             }
         }).expect("Encryption failed");
         assert!(std::fs::exists(&encryted_path).unwrap());
@@ -525,6 +524,7 @@ mod tests {
             output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
             force: false,
             key: PASSWORD.to_owned(),
+            buf_count: 16,
             command: Commands::Decrypt {}
         }).expect("Decryption failed");
         assert!(std::fs::exists(&decrypted_path).unwrap());

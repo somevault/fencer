@@ -84,19 +84,6 @@ impl<T> Source<T> for dyn Fn() -> T {
 	}
 }
 
-
-/// Returns a Vec<T> of the specified size, holding uninitalized values.
-/// Make sure to overwrite all values before reading them!
-fn gen_vec<T>(size: usize) -> Vec<T> {
-    let mut buffer: Vec<T> = Vec::with_capacity(size);
-    unsafe { buffer.set_len(size); }
-    buffer
-}
-
-pub fn gen_boxed_slice<T>(size: usize) -> Box<[T]> {
-    gen_vec(size).into_boxed_slice()
-}
-
 /// The slice is treated as a little-endian number, so that we don't have to operate on its elements in reverse order,
 /// which would come with a chance of slightly decreasing performance due to the CPU pre-fetching memory in order.
 pub fn increment_le_slice(slice: &mut[u8]) {
