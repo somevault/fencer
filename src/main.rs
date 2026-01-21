@@ -158,7 +158,10 @@ impl FencerErrorCode {
 
 fn main() -> ExitCode {
     return match run(Args::parse()) {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(_) => {
+            eprintln!("Done.");
+            ExitCode::SUCCESS
+        },
         Err(code) => ExitCode::from(code as u8),
     };
 }
@@ -547,6 +550,7 @@ mod tests {
     }
 
     // More tests for:
+    // Filename after encrypting and decrypting should be identical to original filename
     // --force and existing output file
     // Missing input file
     // Incompatible input file
