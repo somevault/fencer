@@ -438,7 +438,7 @@ fn gen_argon2id_key_with_random_salt(
 fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: bool)
     -> Result<String, FencerErrorCode> {
     let output_file = if output_file.is_none() {
-        let ret = input_file.clone() + ".encrypted";
+        let ret = input_file.clone() + ".fenc";
         eprintln!("No output file specified. Using {}.", ret);
         ret
     } else {
@@ -452,10 +452,10 @@ fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: 
 fn handle_io_paths_dec(input_file: &String, output_file: Option<String>, force: bool)
     -> Result<String, FencerErrorCode> {
     let output_file = if output_file.is_none() {
-        let ret = if input_file.ends_with(".encrypted") {
-            input_file[0 .. input_file.len() - 10].to_owned()
+        let ret = if input_file.ends_with(".fenc") {
+            input_file[0 .. input_file.len() - 5].to_owned()
         } else {
-            input_file.clone() + ".decrypted"
+            input_file.clone() + ".fdec"
         };
         eprintln!("No output file specified. Using {}.", ret);
         ret
