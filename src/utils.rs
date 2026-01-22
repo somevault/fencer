@@ -1,6 +1,74 @@
-use std::{fs::File, io::Write, sync::mpsc::{Receiver, SyncSender}};
+use std::{fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
 
-use fencer_core::truncate_box;
+use fencer_core::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
+
+/// Starts up the three threads and waits for them to finish.
+/// Assumes metadata has already been handled.
+pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
+	buf_count: usize,
+	in_stream: File, out_stream: File,
+	algorithm: Algorithm,
+	key: Box<[u8]>
+) {
+	match algorithm {
+		Algorithm::AesGcmIncrementingNonce { nonce: _, chunk_len } => {
+			let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
+			let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
+			let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
+
+			let (read_spacing, write_spacing, proc_name) = if ENCRYPT {
+				(16, 0, "Encryption thread")
+			} else {
+				(0, 16, "Decryption thread")
+			};
+
+			let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
+				reading_loop(from_writing_thread, to_proc_thread, read_spacing, in_stream)
+			}).unwrap();
+
+			// Send initial buffers into the system
+			for _ in 1..buf_count {
+				let buf = vec![0u8; chunk_len as usize].into_boxed_slice();
+				to_reading_thread.send(buf).unwrap_or_else(|e| {
+					eprintln!("Sending initial buffer to reading thread failed: {}", e);
+					eprintln!("This could be due to the reading thread already having reached EOF.");
+					eprintln!("The program will continue as normal.");
+				});
+			}
+
+			let proc_handle = Builder::new().name(proc_name.to_owned()).spawn(move || {
+				processing_loop::<ENCRYPT, 16>(from_reading_thread.iter(), &|buf| {
+					to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
+				},
+				algorithm, key.as_ref())
+			}).unwrap();
+
+			let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
+				writing_loop(from_proc_thread, to_reading_thread, write_spacing, out_stream)
+			}).unwrap();
+
+			read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
+				match e {
+					ReadingLoopError::BufSend => todo!(),
+					ReadingLoopError::BufRecv => todo!(),
+					ReadingLoopError::FileReadError => todo!(),
+					ReadingLoopError::Overread => todo!(),
+				}
+			});
+			proc_handle.join().expect("Encryption thread should not panic.").map_err(|e| {
+				match e {
+					AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
+					AesGcmIncrementingNonceError::ProcessingError => todo!(),
+				}
+			});
+			write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
+				match e {
+					WritingLoopError::FileWriteError => todo!(),
+				}
+			});
+		}
+	}
+}
 
 pub enum ReadingLoopError {
 	BufSend,
@@ -16,7 +84,7 @@ pub enum ReadingLoopError {
 /// Depending on the implementation of the corresponding processing thread,
 /// you might choose to pass a File that does not point to the beginning of the file as the in_file.
 /// 
-/// The generic SPACING parameter specifies the number of bytes at the end of a chunk that should not be written to
+/// The spacing parameter specifies the number of bytes at the end of a chunk that should not be written to
 /// to leave space for auth tags or other per-chunk metadata.
 /// Buffers must be consistently larger than the spacing.
 /// For decryption, set it to 0.
@@ -24,29 +92,24 @@ pub enum ReadingLoopError {
 /// tx is currently a SyncSender - since he number of buffers is determined before the actual procedure starts,
 /// we know how many messages at most are going to be in existance.
 /// However, we should also test the performance of a Sender.
-pub fn reading_loop<const SPACING: usize>(
+pub fn reading_loop(
 	receiver_from_writing_thread: Receiver<Box<[u8]>>,
 	transmitter_to_processing_thread: SyncSender<Box<[u8]>>,
+	spacing: usize,
 	mut in_file: File
 
 ) -> Result<(), ReadingLoopError> {
-	// eprintln!("Started reading loop");
 	loop {
-		// eprintln!("Reading thread waiting for buffer.");
 		let mut buf = receiver_from_writing_thread.recv().map_err(|e| {
 			eprintln!("Writing thread has hung up before reading thread: {}.\nThis should not happen.", e.to_string());
 			ReadingLoopError::BufRecv
 		})?;
 
-		// eprintln!("Reading thread received buffer of length {}. Filling with data from file...", buf.len());
-
-		let end_index = buf.len() - SPACING; // We only write to part of the buffer and leave some space for the tag
+		let end_index = buf.len() - spacing; // We only write to part of the buffer and leave some space for the tag
 		let bytes_read = read_up_to(&mut in_file, &mut buf[..end_index]).map_err(|e| {
 			eprintln!("Error trying to read file: {}", e.to_string());
 			ReadingLoopError::FileReadError
 		})?;
-
-		// eprintln!("Reading thread has filled buffer. Sending...");
 		
 		if bytes_read == end_index { // We have not yet reached EOF - most likely
 			if let Err(e) = transmitter_to_processing_thread.send(buf) {
@@ -55,7 +118,7 @@ pub fn reading_loop<const SPACING: usize>(
 			}
 		} else if bytes_read < end_index { // We have reached EOF - possible
 			eprintln!("Reading thread reached EOF.");
-			if let Err(e) = transmitter_to_processing_thread.send(truncate_box::<u8>(buf, bytes_read + SPACING)) {
+			if let Err(e) = transmitter_to_processing_thread.send(truncate_box::<u8>(buf, bytes_read + spacing)) {
 				eprintln!("Reading thread could not send the last buffer to processing thread: {}", e.to_string());
 				eprintln!("\tDang, we almost made it.");
 				return Err(ReadingLoopError::BufSend);
@@ -72,16 +135,15 @@ pub enum WritingLoopError {
 	FileWriteError
 }
 
-/// The generic SPACING parameter determines the amount of bytes at the end of a buffer that should be ignored,
+/// The spacing parameter determines the amount of bytes at the end of a buffer that should be ignored,
 /// e.g. because they contain authentication tags from the ciphertext that are not part of the plaintext. 
-pub fn writing_loop<const SPACING: usize>(
+pub fn writing_loop(
 	receiver_from_processing_thread: Receiver<Box<[u8]>>,
 	transmitter_to_reading_thread: SyncSender<Box<[u8]>>,
+	spacing: usize,
 	mut out_file: File
 ) -> Result<(), WritingLoopError> {
-	// eprintln!("Started writing loop.");
 	loop {
-		// eprintln!("Writing thread waiting for buffer.");
 		let buf = match receiver_from_processing_thread.recv() {
 			Ok(val) => val,
 			Err(e) => { // This is OK; it just means we're done. Needs to happen eventually.
@@ -90,14 +152,10 @@ pub fn writing_loop<const SPACING: usize>(
 			}
 		};
 
-		// eprintln!("Writing thread received buffer. Writing...");
-
-		if let Err(e) = out_file.write_all(&(buf.as_ref()[..buf.len() - SPACING])) {
+		if let Err(e) = out_file.write_all(&(buf.as_ref()[..buf.len() - spacing])) {
 			eprintln!("Error in writing thread: {}", e.to_string());
 			return Err(WritingLoopError::FileWriteError);
 		}
-		
-		// eprintln!("Writing thread has written. Sending buffer.");
 
 		if let Err(e) = transmitter_to_reading_thread.send(buf) {
 			eprintln!("Writing thread could not send buffer to be repurposed by reading thread: {}", e.to_string());

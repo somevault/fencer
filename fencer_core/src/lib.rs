@@ -21,45 +21,12 @@ pub enum AesGcmIncrementingNonceError {
 }
 
 /// The generic SPACING parameter must equal the length of the auth tag that will be generated.
-pub fn encrypting_loop<const SPACING: usize>(
+pub fn processing_loop<const ENCRYPT: bool, const SPACING: usize>(
 	source: impl Iterator<Item = Box<[u8]>>,
 	callback: &dyn Fn(Box<[u8]>),
 	algorithm: Algorithm,
 	key: &[u8]
 ) -> Result<(), AesGcmIncrementingNonceError> {
-    eprintln!("Started encrypting loop.");
-	match algorithm {
-		Algorithm::AesGcmIncrementingNonce { mut nonce, chunk_len: _ } => {
-			if key.len() != AES_KEYLENGTH {
-				return Err(AesGcmIncrementingNonceError::IncorrectKeyLength);
-			}
-			let instance = Aes256Gcm::new(GenericArray::from_slice(key));
-            eprintln!("Initialized encryption. Waiting for input...");
-			for mut buf in source {
-				let (data_buf, auth_tag_buf) = buf.split_at_mut(buf.len() - SPACING);
-				let auth_tag = instance.encrypt_in_place_detached(
-					GenericArray::from_slice(&nonce), &[0; 0], data_buf
-				).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
-
-				auth_tag_buf.copy_from_slice(&auth_tag);
-
-				callback(buf);
-
-				increment_le_slice(&mut nonce);
-			}
-            eprintln!("Encrypting thread isn't receiving any more buffers.");
-		}
-	}
-	Ok(())
-}
-
-pub fn decrypting_loop<const SPACING: usize>(
-	source: impl Iterator<Item = Box<[u8]>>,
-	callback: &dyn Fn(Box<[u8]>),
-	algorithm: Algorithm,
-	key: &[u8]
-) -> Result<(), AesGcmIncrementingNonceError> {
-    eprintln!("Started decrypting loop");
 	match algorithm {
 		Algorithm::AesGcmIncrementingNonce { mut nonce, chunk_len: _ } => {
 			if key.len() != AES_KEYLENGTH {
@@ -69,10 +36,22 @@ pub fn decrypting_loop<const SPACING: usize>(
 			for mut buf in source {
 				let splindex = buf.len() - SPACING;
 				let (data_buf, auth_tag_buf) = buf.split_at_mut(splindex);
-				instance.decrypt_in_place_detached(
-					GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
-				).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
-				
+
+				if ENCRYPT
+				{
+					let auth_tag = instance.encrypt_in_place_detached(
+						GenericArray::from_slice(&nonce), &[0; 0], data_buf
+					).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
+
+					auth_tag_buf.copy_from_slice(&auth_tag);
+				}
+				else
+				{
+					instance.decrypt_in_place_detached(
+						GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
+					).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
+				}
+
 				callback(buf);
 
 				increment_le_slice(&mut nonce);
