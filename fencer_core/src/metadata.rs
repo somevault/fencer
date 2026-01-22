@@ -16,6 +16,8 @@
 // ? - Algorithm data (nonces, auth tags...)
 // ? - Ciphertext
 
+use argon2::{Algorithm::Argon2id, Argon2, Params};
+
 use crate::{CoreError, utils::*};
 
 /// Hash / key derivation functions.
@@ -46,6 +48,49 @@ pub enum HashFunction {
         salt: Box<[u8]> // This also saves the length of the salt
     }
 }
+
+type HashFuncOutputLenType = i32;
+impl HashFunction {
+
+	// We don't need to calculate the length of the key / salt because that
+	// can be handled in the corresponding ByteSerializable impl
+	pub const fn output_length_range(&self) -> Range<HashFuncOutputLenType> {
+		match self {
+			HashFunction::None => Range { min: 0, max: 0 },
+			HashFunction::Argon2id { m_cost: _, t_cost: _, p_cost: _, salt: _ } => {
+				Range { min: 10, max: 64 }
+			},
+		}
+	}
+
+	pub fn hash(&self, input: &[u8], out_buf: &mut [u8]) -> Result<(), ()> {
+		match self {
+			HashFunction::None => {
+				Err(())
+			}
+			HashFunction::Argon2id { m_cost, t_cost, p_cost, salt } => {
+				Argon2::new(Argon2id, argon2::Version::V0x13,
+					Params::new(*m_cost, *t_cost, *p_cost, None).unwrap()
+				).hash_password_into(input, salt.as_ref(), out_buf).unwrap();
+				Ok(())
+			},
+		}
+	}
+
+	/// Hashes input intenrally. Returns false if that hash is confirmed to be different than the supposed_hash,
+	/// true otherwise (as is the case with None, which will alway return true).
+	pub fn compare(&self, input: &[u8], supposed_hash: &[u8]) -> bool {
+		match self {
+			HashFunction::None => true,
+			_ => {
+				let mut out_buf = vec![0u8; supposed_hash.len()];
+				self.hash(input, out_buf.as_mut()).unwrap();
+				out_buf == supposed_hash
+			}
+		}
+	}
+}
+
 impl ByteSerializable for HashFunction {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut version = [0u8; 1];

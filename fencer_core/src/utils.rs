@@ -1,6 +1,22 @@
-use std::{array::TryFromSliceError, fs::File, io::{Error, Read, Write}, slice::from_raw_parts_mut};
+use std::{array::TryFromSliceError, cmp::{max, min}, fs::File, io::{Error, Read, Write}, slice::from_raw_parts_mut};
 
 use crate::CoreError;
+
+pub struct Range<T> where T: Ord + Copy {
+	pub min: T,
+	pub max: T
+}
+impl<T> Range<T> where T: Ord + Copy {
+	pub fn narrow(&self, other: Range<T>) -> Result<Range<T>, ()> {
+		let new_min = max(self.min, other.min);
+		let new_max = min(self.max, other.max);
+		if new_min <= new_max {
+			Ok(Range { min: new_min, max: new_max })
+		} else {
+			Err(())
+		}
+	}
+}
 
 pub trait ToAndFromBytes {
 	fn write_to_slice(&self, slice: &mut [u8]) -> Result<usize, Error>;

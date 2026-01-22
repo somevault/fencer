@@ -327,25 +327,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                     }
 
                     let mut key = [0u8; 32]; // Unnecessary write
-
-                    // Todo: Put this in the Algorithm struct itself
-                    match kdf {
-                        HashFunction::None => {
-                            eprintln!("Key derivation function is needed, but input file doesn't specify one.");
-                            return Err(FencerErrorCode::InputFileMissingKDF);
-                        },
-                        HashFunction::Argon2id { m_cost, t_cost, p_cost, salt } => {
-                            Argon2::new(Argon2id, argon2::Version::V0x13,
-                                Params::new(m_cost, t_cost, p_cost, None).map_err(|e| {
-                                    eprintln!("Failed to create Argon2 parameter instance: {}", e.to_string());
-                                    FencerErrorCode::ArgonError
-                                })?
-                            ).hash_password_into(args.key.as_bytes(), salt.as_ref(), &mut key).map_err(|e| {
-                                eprintln!("Failed to derive key with Argon2id: {}", e.to_string());
-                                FencerErrorCode::ArgonError
-                            })?;
-                        },
-                    };
+                    kdf.hash(args.key.as_bytes(), key.as_mut()).unwrap();
                     
                     match algorithm {
                         Algorithm::AesGcmIncrementingNonce { nonce: _, chunk_len } => {
