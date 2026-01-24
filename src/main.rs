@@ -384,26 +384,21 @@ mod tests {
     use super::*;
 
     use tempfile::TempDir;
-    use std::{io::Read, path::PathBuf};
+    use std::{cmp::min, io::Read, path::PathBuf};
 
     #[test]
-    fn full_run() {
-        const PASSWORD: &str = "hunter2";
-        const TEST_CONTENT_LENGTH: usize = 65536;
+    fn full_run() -> Result<(), String> {
+        const TEST_PASSWORD: &str = "hunter2";
+        const TEST_CONTENT_LENGTH: usize = 16*1024*1024; // 16 MB
 
-        let tmp_dir = TempDir::new().expect("Temporary directory should be able to be created for testing");
-        let in_path = tmp_dir.path().join("input");
-        let encryted_path = tmp_dir.path().join("encrypted");
-        let decrypted_path = tmp_dir.path().join("decrypted");
-        let test_content: &mut [u8; TEST_CONTENT_LENGTH] = &mut [0; TEST_CONTENT_LENGTH];
-        OsRng.try_fill_bytes(test_content).expect("Test buffer should be filled with random data");
-        fs::write(&in_path, test_content).expect("Test buffer should be able to be written to file");
+        let tmp_dir = TempDir::new().expect("Temporary directory should be able to be created");
+        let (in_path, encrypted_path, decrypted_path) = initialize_files::<false>(&tmp_dir, TEST_CONTENT_LENGTH);
 
-        run(Args {
+        if let Err(e) = run(Args {
             input_file: in_path.to_str().unwrap().to_owned(),
-            output_file: Some(encryted_path.to_str().unwrap().to_owned()),
+            output_file: Some(encrypted_path.to_str().unwrap().to_owned()),
             force: false,
-            key: PASSWORD.to_owned(),
+            key: TEST_PASSWORD.to_owned(),
             buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Encrypt {
                 salt_length: constants::DEFAULT_ARGON_SALT_LENGTH,
@@ -412,30 +407,74 @@ mod tests {
                 paralellism_cost: None,
                 chunk_length: constants::DEFAULT_CHUNK_LENGTH
             }
-        }).expect("Encryption failed");
-        assert!(std::fs::exists(&encryted_path).unwrap());
+        }) {
+            return Err(format!("Encryption failed: {:?}", e));
+        }
+        assert!(std::fs::exists(&encrypted_path).unwrap());
 
-        run(Args {
-            input_file: encryted_path.to_str().unwrap().to_owned(),
+        if let Err(e) = run(Args {
+            input_file: encrypted_path.to_str().unwrap().to_owned(),
             output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
             force: false,
-            key: PASSWORD.to_owned(),
+            key: TEST_PASSWORD.to_owned(),
             buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Decrypt {}
-        }).expect("Decryption failed");
+        }) {
+            return Err(format!("Decryption failed: {:?}", e));
+        }
         assert!(std::fs::exists(&decrypted_path).unwrap());
 
-        assert!(same_content(&in_path, &decrypted_path));
+        if same_content(&in_path, &decrypted_path) { Ok(()) } else {
+            Err("Contents of original and decrypted file are not equal.".to_owned())
+        }
+    }
+
+    /// Returns three temporary file locations within the temporary directory provided as the tmp_dir parameter
+    /// and writes random bytes of the specified length into the first one.
+    /// The generic parameter CREATE specifies whether the other two files should also be created.
+    /// In any case, nothing is written to those.
+    fn initialize_files<const CREATE: bool>(tmp_dir: &TempDir, content_length: usize) -> (PathBuf, PathBuf, PathBuf) {
+        let in_path = tmp_dir.path().join("input");
+        File::create_new(&in_path).expect("Temporary input file should not already exist");
+        let encryted_path = tmp_dir.path().join("fenc");
+        let decrypted_path = tmp_dir.path().join("fdec");
+
+        if CREATE {
+            File::create_new(&encryted_path).expect("Temporary input file should not already exist");
+            File::create_new(&decrypted_path).expect("Temporary input file should not already exist");
+        }
+
+        let mut stream = File::options().read(false).write(true).open(&in_path)
+            .expect("Temporary file should be openable and writable");
+        
+        // Write to input file in batches so as not to overload RAM
+        let mut remaining_bytes = content_length;
+        while remaining_bytes > 0 {
+            const BATCH_SIZE: usize = 65536;
+            let bytes_to_write = min(remaining_bytes, BATCH_SIZE);
+            let mut content_batch = vec![0u8; BATCH_SIZE].into_boxed_slice();
+            OsRng.try_fill_bytes(content_batch.as_mut()).expect("Test buffer should be able to be filled with random data");
+            stream.write_all(content_batch.as_ref()).expect("Writing to temporary file should succeed");
+
+            remaining_bytes -= bytes_to_write; // Should not go below 0 now
+        }
+
+        (in_path, encryted_path, decrypted_path)
     }
 
     fn same_content(a: &PathBuf, b: &PathBuf) -> bool {
         let a_len = std::fs::metadata(a).unwrap().len();
-        let mut a_content: Vec<u8> =  Vec::with_capacity(a_len as usize);
+        let b_len = std::fs::metadata(b).unwrap().len();
+        if a_len != b_len {
+            eprintln!("Lengths are not even equal.");
+            return false;
+        }
+
+        let mut a_content = vec![0u8; a_len as usize].into_boxed_slice();
         let mut a_stream = File::open(a).unwrap();
         a_stream.read_exact(&mut a_content).unwrap();
 
-        let b_len = std::fs::metadata(b).unwrap().len();
-        let mut b_content: Vec<u8> =  Vec::with_capacity(b_len as usize);
+        let mut b_content = vec![0u8; b_len as usize].into_boxed_slice();
         let mut b_stream = File::open(b).unwrap();
         b_stream.read_exact(&mut b_content).unwrap();
 
