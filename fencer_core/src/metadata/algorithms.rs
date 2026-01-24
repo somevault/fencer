@@ -64,12 +64,15 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 		};
 		match self {
 			AesGcmIncrementingNonceVersion::V0 { nonce, chunk_len } => {
-				unsafe { *(buf.get_unchecked_mut(0)) = 0 }
-				let buf = &mut buf[1..];
-				unsafe { buf.get_unchecked_mut(..AES_NONCE_LEN) }.copy_from_slice(nonce);
-				chunk_len.write_to_slice(
-					unsafe { buf.get_unchecked_mut(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>()) }
-				).map_err(|_| CoreError::Serialize_SliceError_Algorithm)?;
+				unsafe {
+					*(buf.get_unchecked_mut(0)) = 0;
+					let buf = buf.get_unchecked_mut(1..);
+					buf.get_unchecked_mut(..AES_NONCE_LEN).copy_from_slice(nonce);
+					chunk_len.write_to_slice(
+						buf.get_unchecked_mut(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>())
+					).map_err(|_| CoreError::Serialize_SliceError_Algorithm)?;
+				}
+
 				Ok(())
 			}
 		}

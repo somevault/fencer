@@ -190,8 +190,10 @@ impl ByteSerializable for HashFunction {
 				unsafe { *(buf.get_unchecked_mut(0)) = 0; }
 			},
 			HashFunction::Argon2id(inner) => {
-				unsafe { *(buf.get_unchecked_mut(0)) = 1; };
-				inner.into_buf(&mut buf[1..])?;
+				unsafe {
+					*(buf.get_unchecked_mut(0)) = 1;
+					inner.into_buf(&mut buf.get_unchecked_mut(1..))?;
+				}
 			}
 		};
 		Ok(())
