@@ -28,33 +28,37 @@ pub fn processing_loop<const ENCRYPT: bool, const SPACING: usize>(
 	key: &[u8]
 ) -> Result<(), AesGcmIncrementingNonceError> {
 	match algorithm {
-		Algorithm::AesGcmIncrementingNonce { mut nonce, chunk_len: _ } => {
-			if key.len() != AES_KEYLENGTH {
-				return Err(AesGcmIncrementingNonceError::IncorrectKeyLength);
-			}
-			let instance = Aes256Gcm::new(GenericArray::from_slice(key));
-			for mut buf in source {
-				let splindex = buf.len() - SPACING;
-				let (data_buf, auth_tag_buf) = buf.split_at_mut(splindex);
+		Algorithm::AesGcmIncrementingNonce(version) => {
+			match version {
+				AesGcmIncrementingNonceVersion::V0 { mut nonce, chunk_len: _ } => {
+					if key.len() != AES_KEYLENGTH {
+						return Err(AesGcmIncrementingNonceError::IncorrectKeyLength);
+					}
+					let instance = Aes256Gcm::new(GenericArray::from_slice(key));
+					for mut buf in source {
+						let splindex = buf.len() - SPACING;
+						let (data_buf, auth_tag_buf) = buf.split_at_mut(splindex);
 
-				if ENCRYPT
-				{
-					let auth_tag = instance.encrypt_in_place_detached(
-						GenericArray::from_slice(&nonce), &[0; 0], data_buf
-					).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
+						if ENCRYPT
+						{
+							let auth_tag = instance.encrypt_in_place_detached(
+								GenericArray::from_slice(&nonce), &[0; 0], data_buf
+							).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
 
-					auth_tag_buf.copy_from_slice(&auth_tag);
+							auth_tag_buf.copy_from_slice(&auth_tag);
+						}
+						else
+						{
+							instance.decrypt_in_place_detached(
+								GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
+							).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
+						}
+
+						callback(buf);
+
+						increment_le_slice(&mut nonce);
+					}
 				}
-				else
-				{
-					instance.decrypt_in_place_detached(
-						GenericArray::from_slice(&nonce), &[0; 0], data_buf, GenericArray::from_slice(auth_tag_buf)
-					).map_err(|_| AesGcmIncrementingNonceError::ProcessingError )?;
-				}
-
-				callback(buf);
-
-				increment_le_slice(&mut nonce);
 			}
 		}
 	}

@@ -200,19 +200,19 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 FencerErrorCode::RngError
             })?;
 
-            let algo = Algorithm::AesGcmIncrementingNonce {
-                nonce: nonce,
+            let algo = Algorithm::AesGcmIncrementingNonce(AesGcmIncrementingNonceVersion::V0 {
+                nonce,
                 chunk_len: chunk_length
-            };
+            });
 
             let metadata = Metadata::V0 {
                 confirmation: HashFunction::None,
-                kdf: HashFunction::Argon2id {
+                kdf: HashFunction::Argon2id (Argon2idVersion::V0{
                     m_cost: m_cost,
                     t_cost: t_cost,
                     p_cost: p_cost,
                     salt: argon2id_salt
-                },
+                }),
                 algorithm: algo.clone()
             };
 
@@ -276,7 +276,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 Metadata::V0 { confirmation, kdf, algorithm } => {
                     match confirmation {
                         HashFunction::None => {},
-                        HashFunction::Argon2id { m_cost: _, t_cost: _, p_cost: _, salt: _ } => {
+                        HashFunction::Argon2id(_) => {
                             eprintln!("Key checking is not yet implemented.");
                             return Err(FencerErrorCode::NotImplemented);
                         },

@@ -1,3 +1,4 @@
+#[derive(Debug)]
 #[allow(non_camel_case_types)]
 pub enum CoreError {
     Serialize_SliceError_Metadata,
