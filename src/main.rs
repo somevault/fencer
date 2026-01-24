@@ -404,7 +404,7 @@ mod tests {
             output_file: Some(encryted_path.to_str().unwrap().to_owned()),
             force: false,
             key: PASSWORD.to_owned(),
-            buf_count: 16,
+            buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Encrypt {
                 salt_length: constants::DEFAULT_ARGON_SALT_LENGTH,
                 memory_cost: None,
@@ -420,7 +420,7 @@ mod tests {
             output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
             force: false,
             key: PASSWORD.to_owned(),
-            buf_count: 16,
+            buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Decrypt {}
         }).expect("Decryption failed");
         assert!(std::fs::exists(&decrypted_path).unwrap());
