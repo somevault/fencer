@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Write, process::ExitCode};
+use std::{fs::{self, File}, io::Write, path::PathBuf, process::ExitCode};
 
 use argon2::{Argon2, Params, Algorithm::Argon2id};
 use clap::{Parser, Subcommand};
@@ -222,7 +222,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let mut output_stream = File::create(&output_file).map_err(|e| {
-                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
+                eprintln!("Output file {:?} could not be created: {}", output_file, e.to_string());
                 FencerErrorCode::OutputFileCreateError
             })?;
 
@@ -268,7 +268,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let output_stream = File::create(&output_file).map_err(|e| {
-                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
+                eprintln!("Output file {:?} could not be created: {}", output_file, e.to_string());
                 FencerErrorCode::OutputFileCreateError
             })?;
 
@@ -331,23 +331,26 @@ fn gen_argon2id_key_with_random_salt(
     return Ok((m_cost, t_cost, p_cost));
 }
 
-fn handle_io_paths_enc(input_file: &String, output_file: Option<String>, force: bool)
-    -> Result<String, FencerErrorCode> {
-    let output_file = if output_file.is_none() {
+/// Returns the name of the output file
+fn handle_io_paths_enc(input_file: &String, output_path_string: Option<String>, force: bool)
+    -> Result<PathBuf, FencerErrorCode> {
+    let output_path_string = if output_path_string.is_none() {
         let ret = input_file.clone() + ".fenc";
         eprintln!("No output file specified. Using {}.", ret);
         ret
     } else {
-        unsafe { output_file.unwrap_unchecked() }
+        unsafe { output_path_string.unwrap_unchecked() }
     };
 
-    check_force(&output_file, force)?;
-    Ok(output_file)
+    let output_path = PathBuf::from(output_path_string);
+    check_force(&output_path, force)?;
+    Ok(output_path)
 }
 
-fn handle_io_paths_dec(input_file: &String, output_file: Option<String>, force: bool)
-    -> Result<String, FencerErrorCode> {
-    let output_file = if output_file.is_none() {
+/// Returns the name of the output file
+fn handle_io_paths_dec(input_file: &String, output_path_string: Option<String>, force: bool)
+    -> Result<PathBuf, FencerErrorCode> {
+    let output_path_string = if output_path_string.is_none() {
         let ret = if input_file.ends_with(".fenc") {
             input_file[0 .. input_file.len() - 5].to_owned()
         } else {
@@ -356,14 +359,17 @@ fn handle_io_paths_dec(input_file: &String, output_file: Option<String>, force: 
         eprintln!("No output file specified. Using {}.", ret);
         ret
     } else {
-        unsafe { output_file.unwrap_unchecked() }
+        unsafe { output_path_string.unwrap_unchecked() }
     };
 
-    check_force(&output_file, force)?;
-    Ok(output_file)
+    let output_path = PathBuf::from(output_path_string);
+    check_force(&output_path, force)?;
+    Ok(output_path)
 }
 
-fn check_force(output_file: &String, force: bool) -> Result<(), FencerErrorCode> {
+/// Returns Ok(()) if the output file is confirmed to not exist or force is true,
+/// or an Err value otherwise
+fn check_force(output_file: &PathBuf, force: bool) -> Result<(), FencerErrorCode> {
     if !force && match fs::exists(output_file) {
         Ok(res) => res,
         Err(e) => {
@@ -479,6 +485,21 @@ mod tests {
         b_stream.read_exact(&mut b_content).unwrap();
 
         a_content == b_content
+    }
+
+    #[test]
+    fn check_check_force() {
+        let tmp_dir = TempDir::new().expect("Temporary directory should be able to be created");
+        let out_path = tmp_dir.path().join("output");
+        check_force(&out_path, false)
+            .expect("check_force should return an Ok value if the desired output file doesn't exist");
+
+        File::create(&out_path).expect("Test file should be able to be created");
+        check_force(&out_path, false)
+            .expect_err("check_force should return an Err value if the desired output file already exists");
+
+        check_force(&out_path, true)
+            .expect("check_force should return an Ok value if the desired output file already exists, but --force is passed");
     }
 
     // More tests for:
