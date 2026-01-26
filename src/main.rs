@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Write, path::PathBuf, process::ExitCode};
+use std::{fs::{self, File}, io::Write, path::Path, process::ExitCode};
 
 use argon2::{Argon2, Params, Algorithm::Argon2id};
 use clap::{Parser, Subcommand};
@@ -222,7 +222,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let mut output_stream = File::create(&output_file).map_err(|e| {
-                eprintln!("Output file {:?} could not be created: {}", output_file, e.to_string());
+                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
                 FencerErrorCode::OutputFileCreateError
             })?;
 
@@ -268,7 +268,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let output_stream = File::create(&output_file).map_err(|e| {
-                eprintln!("Output file {:?} could not be created: {}", output_file, e.to_string());
+                eprintln!("Output file \"{}\" could not be created: {}", output_file, e.to_string());
                 FencerErrorCode::OutputFileCreateError
             })?;
 
@@ -332,25 +332,24 @@ fn gen_argon2id_key_with_random_salt(
 }
 
 /// Returns the name of the output file
-fn handle_io_paths_enc(input_file: &String, output_path_string: Option<String>, force: bool)
-    -> Result<PathBuf, FencerErrorCode> {
-    let output_path_string = if output_path_string.is_none() {
+fn handle_io_paths_enc(input_file: &String, output_path: Option<String>, force: bool)
+    -> Result<String, FencerErrorCode> {
+    let output_path = if output_path.is_none() {
         let ret = input_file.clone() + ".fenc";
         eprintln!("No output file specified. Using {}.", ret);
         ret
     } else {
-        unsafe { output_path_string.unwrap_unchecked() }
+        unsafe { output_path.unwrap_unchecked() }
     };
 
-    let output_path = PathBuf::from(output_path_string);
     check_force(&output_path, force)?;
     Ok(output_path)
 }
 
 /// Returns the name of the output file
-fn handle_io_paths_dec(input_file: &String, output_path_string: Option<String>, force: bool)
-    -> Result<PathBuf, FencerErrorCode> {
-    let output_path_string = if output_path_string.is_none() {
+fn handle_io_paths_dec(input_file: &String, output_path: Option<String>, force: bool)
+    -> Result<String, FencerErrorCode> {
+    let output_path = if output_path.is_none() {
         let ret = if input_file.ends_with(".fenc") {
             input_file[0 .. input_file.len() - 5].to_owned()
         } else {
@@ -359,17 +358,16 @@ fn handle_io_paths_dec(input_file: &String, output_path_string: Option<String>, 
         eprintln!("No output file specified. Using {}.", ret);
         ret
     } else {
-        unsafe { output_path_string.unwrap_unchecked() }
+        unsafe { output_path.unwrap_unchecked() }
     };
 
-    let output_path = PathBuf::from(output_path_string);
     check_force(&output_path, force)?;
     Ok(output_path)
 }
 
 /// Returns Ok(()) if the output file is confirmed to not exist or force is true,
 /// or an Err value otherwise
-fn check_force(output_file: &PathBuf, force: bool) -> Result<(), FencerErrorCode> {
+fn check_force<P: AsRef<Path>>(output_file: &P, force: bool) -> Result<(), FencerErrorCode> {
     if !force && match fs::exists(output_file) {
         Ok(res) => res,
         Err(e) => {
@@ -393,6 +391,9 @@ mod tests {
     use std::{cmp::min, io::Read, path::PathBuf};
 
     #[test]
+    /// Creates a temporary file with random content, encrypts it,
+    /// decrypts the encrypted file to a different location,
+    /// then checks whether the content of the original and decrypted files are the same.
     fn full_run() -> Result<(), String> {
         const TEST_PASSWORD: &str = "hunter2";
         const TEST_CONTENT_LENGTH: usize = 16*1024*1024; // 16 MB
@@ -468,6 +469,8 @@ mod tests {
         (in_path, encryted_path, decrypted_path)
     }
 
+    /// Returns true if the contents of the files located at a and b are identical, false otherwise.
+    /// Panics if any of the files don't exist.
     fn same_content(a: &PathBuf, b: &PathBuf) -> bool {
         let a_len = std::fs::metadata(a).unwrap().len();
         let b_len = std::fs::metadata(b).unwrap().len();
@@ -488,23 +491,46 @@ mod tests {
     }
 
     #[test]
-    fn check_check_force() {
+    /// Tests the functionality of the check_force() function, which handles the --force flag.
+    fn check_check_force() -> Result<(), String> {
         let tmp_dir = TempDir::new().expect("Temporary directory should be able to be created");
         let out_path = tmp_dir.path().join("output");
         check_force(&out_path, false)
-            .expect("check_force should return an Ok value if the desired output file doesn't exist");
+            .map_err(|_| { "check_force should return an Ok value when the desired output file doesn't exist."})?;
 
         File::create(&out_path).expect("Test file should be able to be created");
-        check_force(&out_path, false)
-            .expect_err("check_force should return an Err value if the desired output file already exists");
+        if let Ok(_) = check_force(&out_path, false) {
+            return Err("check_force should return an Err value when the desired output file already exists \
+            and --force is not passed".to_owned());
+        }
 
         check_force(&out_path, true)
-            .expect("check_force should return an Ok value if the desired output file already exists, but --force is passed");
+            .map_err(|_| {
+                "check_force should return an Ok value when the desired output file already exists, \
+                but the --force flag is passed."
+            })?;
+
+        Ok(())
     }
 
-    // More tests for:
-    // Filename after encrypting and decrypting should be identical to original filename
-    // --force and existing output file
+    #[test]
+    /// Tests that the default file name of a decrypted file
+    /// that results from decryting an encrypted file with the default file name of an encrypted file
+    /// that results from encrypting the original file is equal to the file name of the original file.
+    /// This is handled by the handle_io_paths_[enc/dec]() functions. 
+    fn handle_io_paths_inverse() -> Result<(), String> {
+        let original_file_name = "original".to_owned();
+        let encrypted_file_name = handle_io_paths_enc(&original_file_name, None, false)
+            .expect("Default name of encrypted file should be valid for this test, as no files have been created.");
+        let decrypted_file_name = handle_io_paths_dec(&encrypted_file_name, None, false)
+            .expect("Default name of decrypted file should be valid for this test, as no files have been created.");
+
+        if original_file_name == decrypted_file_name { Ok(()) } else {
+            Err("Original file name is not equal to decrypted file name.".to_owned())
+        }
+    }
+
+    // More tests:
     // Missing input file
     // Incompatible input file
     // With increasing salt length, the output length should increase by the same amount
@@ -513,12 +539,9 @@ mod tests {
     //   even if only a single bit of the password is swapped to ensure parameters are not written into output buffer
     // With decreasing buffer size, the length of the output file should increase
     // AES-GCM auth tag 16 bytes long?
-    // AES-GCM cipher should yield different ciphertexts,
-    //  even with the same nonce, key, and plaintext,
-    //  if the text it has encrypted before is 
     
-    // For cyphers:
-    // AES-GCM nonce-incrementing (multithreaded?)
+    // Ciphers:
+    // AES-GCM nonce-incrementing multithreaded
     // XChaCha20-Poly1305
     // STREAM
 }
