@@ -70,7 +70,6 @@ impl Metadata {
 				Ok(Metadata::V0 { confirmation: confirmation, kdf: kdf, algorithm: algo })
 			},
 			n => {
-				eprintln!("Cannot construct Metadata: Invalid version.");
 				Err(CoreError::Deserialize_InvalidData_Metadata_IncompatibleVersion(0, n))
 			}
 		}

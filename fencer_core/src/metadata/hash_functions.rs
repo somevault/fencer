@@ -47,29 +47,32 @@ impl ByteSerializable for Argon2idVersion {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut buf = [0u8; 14];
 		if let Err(_) = src.fill_buf(&mut buf) {
-			todo!("Insufficient data to determine parameters for Argon2id");
+			return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Version);
 		}
 
 		let version = unsafe { buf.get_unchecked(0) };
 		match version {
 			0 => {
-				let salt_len = u8::from_slice(unsafe { buf.get_unchecked(13..14) }).unwrap();
+				let salt_len = u8::from_slice(unsafe { buf.get_unchecked(13..14) })
+					.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?;
 
 				let mut salt_buf = vec![0; salt_len as usize].into_boxed_slice();
 				if let Err(_) = src.fill_buf(salt_buf.as_mut()) {
-					eprintln!("Salt length has been read, but data is insufficient.");
 					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt);
 				}
 
 				Ok(Argon2idVersion::V0 {
-					m_cost: u32::from_slice(unsafe {buf.get_unchecked(1..5) }).unwrap(),
-					t_cost: u32::from_slice(unsafe {buf.get_unchecked(5..9) }).unwrap(),
-					p_cost: u32::from_slice(unsafe {buf.get_unchecked(9..13) }).unwrap(),
+					m_cost: u32::from_slice(unsafe {buf.get_unchecked(1..5) })
+						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
+					t_cost: u32::from_slice(unsafe {buf.get_unchecked(5..9) })
+						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
+					p_cost: u32::from_slice(unsafe {buf.get_unchecked(9..13) })
+						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
 					salt: salt_buf
 				})
 			},
 			_ => {
-				todo!("Invalid Argon2id version");
+				Err(CoreError::Deserialize_InvalidData_HashFunction_Argon2id_Version)
 			}
 		}
 	}
@@ -84,18 +87,18 @@ impl ByteSerializable for Argon2idVersion {
 
 	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
-			todo!("Buffer length insufficient to write Argon2id data");
+			return Err(CoreError::Serialize_BufferTooShort_HashFunction_Argon2id);
 		};
 
 		match self {
 			Argon2idVersion::V0 { m_cost, t_cost, p_cost, salt } => {
 				unsafe { // We know these are safe since we have checked the length of buf above
 					*(buf.get_unchecked_mut(0)) = 0;
-					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
-					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
-					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| CoreError::Serialize_SliceError_HashFunction)?;
+					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
+					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
+					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
 					(salt.len() as u8).write_to_slice(buf.get_unchecked_mut(13..14))
-						.map_err(|_| CoreError::Serialize_SliceError_HashFunction)?; // Salt length can't exceed 255
+						.map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?; // Salt length can't exceed 255
 					buf.get_unchecked_mut(14..self.buf_len()).copy_from_slice(salt);
 				};
 			}
@@ -123,17 +126,19 @@ impl HashFunction {
 		}
 	}
 
-	pub fn hash(&self, input: &[u8], out_buf: &mut [u8]) -> Result<(), ()> {
+	pub fn hash(&self, input: &[u8], out_buf: &mut [u8]) -> Result<(), CoreError> {
 		match self {
 			HashFunction::None => {
-				todo!();
+				Err(CoreError::Hashing_None)
 			}
 			HashFunction::Argon2id(version_data) => {
 				match version_data {
 					Argon2idVersion::V0 { m_cost, t_cost, p_cost, salt } => {
 						Argon2::new(Argon2id, argon2::Version::V0x13,
-							Params::new(*m_cost, *t_cost, *p_cost, None).unwrap()
-						).hash_password_into(input, salt.as_ref(), out_buf).unwrap();
+							Params::new(*m_cost, *t_cost, *p_cost, None)
+								.map_err(|_| CoreError::Hashing_Argon2id_Params)?
+						).hash_password_into(input, salt.as_ref(), out_buf)
+							.map_err(|_| CoreError::Hashing_Argon2id_Hashing)?;
 						Ok(())
 					}
 				}
@@ -143,13 +148,13 @@ impl HashFunction {
 
 	/// Hashes input internally. Returns false if that hash is confirmed to be different than the supposed_hash,
 	/// true otherwise (as is the case with None, which will always return true).
-	pub fn compare(&self, input: &[u8], supposed_hash: &[u8]) -> bool {
+	pub fn compare(&self, input: &[u8], supposed_hash: &[u8]) -> Result<bool, CoreError> {
 		match self {
-			HashFunction::None => true,
+			HashFunction::None => Ok(true),
 			_ => {
 				let mut out_buf = vec![0u8; supposed_hash.len()];
-				self.hash(input, out_buf.as_mut()).unwrap();
-				out_buf == supposed_hash
+				self.hash(input, out_buf.as_mut())?;
+				Ok(out_buf == supposed_hash)
 			}
 		}
 	}
@@ -159,15 +164,13 @@ impl ByteSerializable for HashFunction {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut func_type_buf = [0u8; 1];
 		if let Err(_) = src.fill_buf(&mut func_type_buf) {
-			eprintln!("Insufficient data to determine type of hash function.");
 			return Err(CoreError::Deserialize_InsufficientData_HashFunction_Type);
 		};
 		match unsafe { func_type_buf.get_unchecked(0) } {
 			0 => Ok(HashFunction::None),
 			1 => Ok(HashFunction::Argon2id(Argon2idVersion::from_source(src)?)),
 			_ => {
-				eprintln!("Invalid type of hash function.");
-				Err(CoreError::Deserialize_InvalidData_HashFunction_InvalidType)
+				Err(CoreError::Deserialize_InvalidData_HashFunction_Type)
 			}
 		}
 	}
@@ -181,7 +184,6 @@ impl ByteSerializable for HashFunction {
 
 	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
-			eprintln!("Buffer length insufficient to write hash function.");
 			return Err(CoreError::Serialize_BufferTooShort_HashFunction);
 		}
 

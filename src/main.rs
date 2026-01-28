@@ -150,8 +150,20 @@ impl FencerErrorCode {
                 else if program_version > data_version { Self::InputTooOld }
                 else { panic!("Returned incompatible version error, but the versions of the program and the data do match!") }
             },
-            CoreError::Deserialize_InvalidData_HashFunction_InvalidType => Self::Deserialization_InvalidData_HashFunction_InvalidType,
-            CoreError::Deserialize_InvalidData_Algorithm_InvalidType => Self::Deserialization_InvalidData_Algorithm_InvalidType,
+            CoreError::Deserialize_InvalidData_HashFunction_Type => Self::Deserialization_InvalidData_HashFunction_InvalidType,
+            CoreError::Deserialize_InvalidData_Algorithm_Type => Self::Deserialization_InvalidData_Algorithm_InvalidType,
+            CoreError::Serialize_SliceError_HashFunction_Argon2id => todo!(),
+            CoreError::Serialize_BufferTooShort_HashFunction_Argon2id => todo!(),
+            CoreError::Serialize_BufferTooShort_Algorithm_AesGcmIncrementingNonce => todo!(),
+            CoreError::Deserialize_SliceError_HashFunction_Argon2id => todo!(),
+            CoreError::Deserialize_SliceError_Algorithm_AesGcmIncrementingNonce => todo!(),
+            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Version => todo!(),
+            CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Version => todo!(),
+            CoreError::Deserialize_InvalidData_HashFunction_Argon2id_Version => todo!(),
+            CoreError::Deserialize_InvalidData_Algorithm_AesGcmIncrementingNonce_Version => todo!(),
+            CoreError::Hashing_None => todo!(),
+            CoreError::Hashing_Argon2id_Params => todo!(),
+            CoreError::Hashing_Argon2id_Hashing => todo!(),
         }
     }
 }

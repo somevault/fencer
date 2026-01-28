@@ -26,26 +26,26 @@ pub enum AesGcmIncrementingNonceVersion {
 impl ByteSerializable for AesGcmIncrementingNonceVersion {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut version_buf = [0u8; 1];
-		if let Err(_) = src.fill_buf(&mut version_buf) { // To do
-			todo!("Insufficient data to determine version of AesGcmIncrementingNonce algorithm");
+		if let Err(_) = src.fill_buf(&mut version_buf) {
+			return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Version);
 		};
 		match unsafe { version_buf.get_unchecked(0) } {
 			0 => {
 				let mut buf = [0u8; AES_NONCE_LEN + size_of::<ChunkLenType>()];
 				if let Err(_) = src.fill_buf(&mut buf) {
-					todo!("Insufficient data to specify data for AesGcmIncrementingNonce algorithm, version 0");
+					return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data);
 				}
 				let mut nonce = [0u8; AES_NONCE_LEN]; // Unnecessary write
-				nonce.copy_from_slice(buf.get(..AES_NONCE_LEN).unwrap());
+				nonce.copy_from_slice(unsafe { buf.get_unchecked(..AES_NONCE_LEN) });
 				Ok(AesGcmIncrementingNonceVersion::V0 {
 					nonce: nonce,
 					chunk_len: ChunkLenType::from_slice(
-						buf.get(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>()).unwrap()
-					).unwrap()
+						unsafe { buf.get_unchecked(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>()) }
+					).map_err(|_| {CoreError::Deserialize_SliceError_Algorithm_AesGcmIncrementingNonce})?
 				})
 			},
 			_ => {
-				todo!("Invalid version of AesGcmIncrementingNonce algorithm");
+				Err(CoreError::Deserialize_InvalidData_Algorithm_AesGcmIncrementingNonce_Version)
 			}
 		}
 	}
@@ -59,8 +59,7 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 
 	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
-			eprintln!("Buffer length insufficient to write data for AesGcmIncrementingNonce algorithm version 0.");
-			return Err(CoreError::Serialize_BufferTooShort_Algorithm);
+			return Err(CoreError::Serialize_BufferTooShort_Algorithm_AesGcmIncrementingNonce);
 		};
 		match self {
 			AesGcmIncrementingNonceVersion::V0 { nonce, chunk_len } => {
@@ -83,15 +82,13 @@ impl ByteSerializable for Algorithm {
 	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
 		let mut type_buf = [0u8; 1];
 		if let Err(_) = src.fill_buf(&mut type_buf) {
-			todo!("Insufficient data to specify type of algorithm");
+			return Err(CoreError::Deserialize_InsufficientData_Algorithm_Type);
 		};
 		match unsafe { type_buf.get_unchecked(0) } {
 			0 => {
 				Ok(Algorithm::AesGcmIncrementingNonce(AesGcmIncrementingNonceVersion::from_source(src)?))
 			},
-			_ => {
-				todo!("Invalid type of algorithm");
-			}
+			_ => Err(CoreError::Deserialize_InvalidData_Algorithm_Type)
 		}
 	}
 
@@ -103,7 +100,6 @@ impl ByteSerializable for Algorithm {
 
 	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
 		if buf.len() < self.buf_len() {
-			eprintln!("Buffer length insufficient to write data for algorithm.");
 			return Err(CoreError::Serialize_BufferTooShort_Algorithm);
 		};
 		match self {
