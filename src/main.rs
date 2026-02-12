@@ -12,7 +12,7 @@ mod utils;
 mod constants;
 
 /// Simple utility to password-encrypt files using AES-GCM, with a key derived using Argon2id.
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Args {
     /// Path to the file to be encrypted
@@ -128,6 +128,7 @@ enum FencerErrorCode {
     ThreadSpawn_Read = 0xc0,
     ThreadSpawn_Process = 0xc1,
     ThreadSpawn_Write = 0xc2,
+    InitialBufferSendError = 0xc3,
 
     // Miscellaneous - 0xfx
     // Do not use 0xff (255)
@@ -253,7 +254,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             run_ouroboros::<true, 32>(
-                args.buf_count as usize,
+                args.buf_count,
                 input_stream, output_stream,
                 algo, Box::new(argon_output) // This is inefficient, but is going to be changed anyways
             )?;
@@ -302,7 +303,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                     kdf.hash(args.key.as_bytes(), key.as_mut()).unwrap();
                     
                     run_ouroboros::<false, 32>(
-                        args.buf_count as usize,
+                        args.buf_count,
                         input_stream, output_stream,
                         algorithm, Box::new(key) // This is inefficient, but is going to be changed anyways
                     )?;

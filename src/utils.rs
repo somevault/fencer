@@ -1,13 +1,13 @@
-use std::{fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
+use std::{cmp::min, fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
 
 use fencer_core::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
 
-use crate::FencerErrorCode;
+use crate::{FencerErrorCode, constants::{BufCountType, ChunkLenType}};
 
 /// Starts up the three threads and waits for them to finish.
 /// Assumes metadata has already been handled.
 pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
-	buf_count: usize,
+	buf_count: BufCountType,
 	in_stream: File, out_stream: File,
 	algorithm: Algorithm,
 	key: Box<[u8]>
@@ -16,9 +16,12 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 		Algorithm::AesGcmIncrementingNonce(algo_version_data) => {
 			match algo_version_data {
 				fencer_core::AesGcmIncrementingNonceVersion::V0 { nonce: _, chunk_len } => {
-					let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
-					let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
-					let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count);
+					let buf_count = clamp_buf_count(buf_count, chunk_len, &in_stream)
+                        .unwrap_or(buf_count);
+
+					let (to_proc_thread, from_reading_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count as usize);
+					let (to_writing_thread, from_proc_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count as usize);
+					let (to_reading_thread, from_writing_thread) = mpsc::sync_channel::<Box<[u8]>>(buf_count as usize);
 
 					let (read_spacing, write_spacing, proc_name) = if ENCRYPT {
 						(16, 0, "Encryption thread")
@@ -34,13 +37,14 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 					})?;
 
 					// Send initial buffers into the system
-					for _ in 1..buf_count {
+					for _ in 0..buf_count {
 						let buf = vec![0u8; chunk_len as usize].into_boxed_slice();
-						to_reading_thread.send(buf).unwrap_or_else(|e| {
+						to_reading_thread.send(buf).map_err(|e| {
+							// This should not happen since the amount of buffers is clamped to what is necessary to read the entire file,
+							// so the reading thread should not be able to reach EOF until all buffers are sent.
 							eprintln!("Sending initial buffer to reading thread failed: {}", e);
-							eprintln!("This could be due to the reading thread already having reached EOF.");
-							eprintln!("The program will continue as normal.");
-						});
+							FencerErrorCode::InitialBufferSendError
+						})?;
 					}
 
 					let proc_handle = Builder::new().name(proc_name.to_owned()).spawn(move || {
@@ -208,4 +212,20 @@ fn read_up_to(file: &mut impl std::io::Read, mut buf: &mut [u8]) -> Result<usize
         }
     }
     Ok(buf_len - buf.len())
+}
+
+/// If buf_count is greater than needed, returns the amount of buffers needed to read the whole file.
+/// Else, returns buf_count.
+/// Returns an error in case the length of the file could not be determined.
+fn clamp_buf_count(buf_count: BufCountType, chunk_len: ChunkLenType, input_stream: &File) -> Result<BufCountType, ()> {
+    let file_len = input_stream.metadata().map_err(|e| {
+        eprintln!("Failed to read metadata of input file: {}", e.to_string());
+        ()
+    })?.len() as usize;
+
+    let chunk_len = chunk_len as usize;
+    let mut max_bufs_needed = file_len / chunk_len;
+    if file_len % chunk_len != 0 { max_bufs_needed += 1; }
+
+    Ok(min(max_bufs_needed as BufCountType, buf_count))
 }
