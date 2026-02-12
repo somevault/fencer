@@ -2,6 +2,8 @@ use std::{fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread:
 
 use fencer_core::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
 
+use crate::FencerErrorCode;
+
 /// Starts up the three threads and waits for them to finish.
 /// Assumes metadata has already been handled.
 pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
@@ -9,7 +11,7 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 	in_stream: File, out_stream: File,
 	algorithm: Algorithm,
 	key: Box<[u8]>
-) {
+) -> Result<(), FencerErrorCode> {
 	match algorithm {
 		Algorithm::AesGcmIncrementingNonce(algo_version_data) => {
 			match algo_version_data {
@@ -26,7 +28,10 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 
 					let read_handle = Builder::new().name("Reading thread".to_owned()).spawn(move || {
 						reading_loop(from_writing_thread, to_proc_thread, read_spacing, in_stream)
-					}).unwrap();
+					}).map_err(|e| {
+						eprintln!("Reading thread could not be spawned: {}", e.to_string());
+						FencerErrorCode::ThreadSpawn_Read
+					})?;
 
 					// Send initial buffers into the system
 					for _ in 1..buf_count {
@@ -43,11 +48,17 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 							to_writing_thread.send(buf).expect("Writing thread should not close before processing thread");
 						},
 						algorithm, key.as_ref())
-					}).unwrap();
+					}).map_err(|e| {
+						eprintln!("Processing thread could not be spawned: {}", e.to_string());
+						FencerErrorCode::ThreadSpawn_Process
+					})?;
 
 					let write_handle = Builder::new().name("Writing thread".to_owned()).spawn(move || {
 						writing_loop(from_proc_thread, to_reading_thread, write_spacing, out_stream)
-					}).unwrap();
+					}).map_err(|e| {
+						eprintln!("Writing thread could not be spawned: {}", e.to_string());
+						FencerErrorCode::ThreadSpawn_Write
+					})?;
 
 					read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
 						match e {
@@ -72,6 +83,8 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 			}
 		}
 	}
+
+	Ok(())
 }
 
 pub enum ReadingLoopError {

@@ -125,6 +125,10 @@ enum FencerErrorCode {
     Deserialization_InvalidData_HashFunction_InvalidType = 0xb9,
     Deserialization_InvalidData_Algorithm_InvalidType = 0xba,
 
+    ThreadSpawn_Read = 0xc0,
+    ThreadSpawn_Process = 0xc1,
+    ThreadSpawn_Write = 0xc2,
+
     // Miscellaneous - 0xfx
     // Do not use 0xff (255)
     InputTooOld = 0xf0,
@@ -252,7 +256,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                 args.buf_count as usize,
                 input_stream, output_stream,
                 algo, Box::new(argon_output) // This is inefficient, but is going to be changed anyways
-            );
+            )?;
 
             Ok(())
         },
@@ -301,7 +305,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                         args.buf_count as usize,
                         input_stream, output_stream,
                         algorithm, Box::new(key) // This is inefficient, but is going to be changed anyways
-                    );
+                    )?;
 
                 }
             }
