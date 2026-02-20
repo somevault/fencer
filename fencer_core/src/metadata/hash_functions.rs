@@ -1,4 +1,4 @@
-use crate::{ByteSerializable, CoreError, Range, Source, utils::ToAndFromBytes};
+use crate::{ByteSerializable, DeserializationErrorInternal, HashingError, Range, SerializationErrorInternal, Source, utils::ToAndFromBytes};
 
 use argon2::{Algorithm::Argon2id, Argon2, Params};
 
@@ -44,35 +44,35 @@ pub enum Argon2idVersion {
 }
 
 impl ByteSerializable for Argon2idVersion {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, DeserializationErrorInternal> where Self: Sized {
 		let mut buf = [0u8; 14];
 		if let Err(_) = src.fill_buf(&mut buf) {
-			return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Version);
+			return Err(DeserializationErrorInternal::InsufficientData);
 		}
 
 		let version = unsafe { buf.get_unchecked(0) };
 		match version {
 			0 => {
 				let salt_len = u8::from_slice(unsafe { buf.get_unchecked(13..14) })
-					.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?;
+					.map_err(|_| {DeserializationErrorInternal::SliceError})?;
 
 				let mut salt_buf = vec![0; salt_len as usize].into_boxed_slice();
 				if let Err(_) = src.fill_buf(salt_buf.as_mut()) {
-					return Err(CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt);
+					return Err(DeserializationErrorInternal::InsufficientData);
 				}
 
 				Ok(Argon2idVersion::V0 {
 					m_cost: u32::from_slice(unsafe {buf.get_unchecked(1..5) })
-						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
+						.map_err(|_| {DeserializationErrorInternal::SliceError})?,
 					t_cost: u32::from_slice(unsafe {buf.get_unchecked(5..9) })
-						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
+						.map_err(|_| {DeserializationErrorInternal::SliceError})?,
 					p_cost: u32::from_slice(unsafe {buf.get_unchecked(9..13) })
-						.map_err(|_| {CoreError::Deserialize_SliceError_HashFunction_Argon2id})?,
+						.map_err(|_| {DeserializationErrorInternal::SliceError})?,
 					salt: salt_buf
 				})
 			},
 			_ => {
-				Err(CoreError::Deserialize_InvalidData_HashFunction_Argon2id_Version)
+				Err(DeserializationErrorInternal::InvalidData)
 			}
 		}
 	}
@@ -85,20 +85,20 @@ impl ByteSerializable for Argon2idVersion {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), SerializationErrorInternal> {
 		if buf.len() < self.buf_len() {
-			return Err(CoreError::Serialize_BufferTooShort_HashFunction_Argon2id);
+			return Err(SerializationErrorInternal::BufferTooShort);
 		};
 
 		match self {
 			Argon2idVersion::V0 { m_cost, t_cost, p_cost, salt } => {
 				unsafe { // We know these are safe since we have checked the length of buf above
 					*(buf.get_unchecked_mut(0)) = 0;
-					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
-					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
-					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?;
+					m_cost.write_to_slice(buf.get_unchecked_mut(1..5)).map_err(|_| SerializationErrorInternal::SliceError)?;
+					t_cost.write_to_slice(buf.get_unchecked_mut(5..9)).map_err(|_| SerializationErrorInternal::SliceError)?;
+					p_cost.write_to_slice(buf.get_unchecked_mut(9..13)).map_err(|_| SerializationErrorInternal::SliceError)?;
 					(salt.len() as u8).write_to_slice(buf.get_unchecked_mut(13..14))
-						.map_err(|_| CoreError::Serialize_SliceError_HashFunction_Argon2id)?; // Salt length can't exceed 255
+						.map_err(|_| SerializationErrorInternal::SliceError)?; // Salt length can't exceed 255
 					buf.get_unchecked_mut(14..self.buf_len()).copy_from_slice(salt);
 				};
 			}
@@ -126,19 +126,19 @@ impl HashFunction {
 		}
 	}
 
-	pub fn hash(&self, input: &[u8], out_buf: &mut [u8]) -> Result<(), CoreError> {
+	pub fn hash(&self, input: &[u8], out_buf: &mut [u8]) -> Result<(), HashingError> {
 		match self {
 			HashFunction::None => {
-				Err(CoreError::Hashing_None)
+				Err(HashingError::CalledOnNone)
 			}
 			HashFunction::Argon2id(version_data) => {
 				match version_data {
 					Argon2idVersion::V0 { m_cost, t_cost, p_cost, salt } => {
 						Argon2::new(Argon2id, argon2::Version::V0x13,
 							Params::new(*m_cost, *t_cost, *p_cost, None)
-								.map_err(|_| CoreError::Hashing_Argon2id_Params)?
+								.map_err(|_| HashingError::Argon2id_Params)?
 						).hash_password_into(input, salt.as_ref(), out_buf)
-							.map_err(|_| CoreError::Hashing_Argon2id_Hashing)?;
+							.map_err(|_| HashingError::Argon2id_Hashing)?;
 						Ok(())
 					}
 				}
@@ -148,7 +148,7 @@ impl HashFunction {
 
 	/// Hashes input internally. Returns false if that hash is confirmed to be different than the supposed_hash,
 	/// true otherwise (as is the case with None, which will always return true).
-	pub fn compare(&self, input: &[u8], supposed_hash: &[u8]) -> Result<bool, CoreError> {
+	pub fn compare(&self, input: &[u8], supposed_hash: &[u8]) -> Result<bool, HashingError> {
 		match self {
 			HashFunction::None => Ok(true),
 			_ => {
@@ -161,16 +161,16 @@ impl HashFunction {
 }
 
 impl ByteSerializable for HashFunction {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, DeserializationErrorInternal> where Self: Sized {
 		let mut func_type_buf = [0u8; 1];
 		if let Err(_) = src.fill_buf(&mut func_type_buf) {
-			return Err(CoreError::Deserialize_InsufficientData_HashFunction_Type);
+			return Err(DeserializationErrorInternal::InsufficientData);
 		};
 		match unsafe { func_type_buf.get_unchecked(0) } {
 			0 => Ok(HashFunction::None),
 			1 => Ok(HashFunction::Argon2id(Argon2idVersion::from_source(src)?)),
 			_ => {
-				Err(CoreError::Deserialize_InvalidData_HashFunction_Type)
+				Err(DeserializationErrorInternal::InvalidData)
 			}
 		}
 	}
@@ -182,9 +182,9 @@ impl ByteSerializable for HashFunction {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), SerializationErrorInternal> {
 		if buf.len() < self.buf_len() {
-			return Err(CoreError::Serialize_BufferTooShort_HashFunction);
+			return Err(SerializationErrorInternal::BufferTooShort);
 		}
 
 		match self {

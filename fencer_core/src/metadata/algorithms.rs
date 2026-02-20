@@ -1,4 +1,4 @@
-use crate::{ByteSerializable, CoreError, Source, utils::ToAndFromBytes};
+use crate::{ByteSerializable, DeserializationErrorInternal, SerializationErrorInternal, Source, utils::ToAndFromBytes};
 
 const AES_NONCE_LEN: usize = 12;
 type ChunkLenType = u32;
@@ -24,16 +24,16 @@ pub enum AesGcmIncrementingNonceVersion {
 }
 
 impl ByteSerializable for AesGcmIncrementingNonceVersion {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, DeserializationErrorInternal> where Self: Sized {
 		let mut version_buf = [0u8; 1];
 		if let Err(_) = src.fill_buf(&mut version_buf) {
-			return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Version);
+			return Err(DeserializationErrorInternal::InsufficientData);
 		};
 		match unsafe { version_buf.get_unchecked(0) } {
 			0 => {
 				let mut buf = [0u8; AES_NONCE_LEN + size_of::<ChunkLenType>()];
 				if let Err(_) = src.fill_buf(&mut buf) {
-					return Err(CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data);
+					return Err(DeserializationErrorInternal::InsufficientData);
 				}
 				let mut nonce = [0u8; AES_NONCE_LEN]; // Unnecessary write
 				nonce.copy_from_slice(unsafe { buf.get_unchecked(..AES_NONCE_LEN) });
@@ -41,11 +41,11 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 					nonce: nonce,
 					chunk_len: ChunkLenType::from_slice(
 						unsafe { buf.get_unchecked(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>()) }
-					).map_err(|_| {CoreError::Deserialize_SliceError_Algorithm_AesGcmIncrementingNonce})?
+					).map_err(|_| {DeserializationErrorInternal::SliceError})?
 				})
 			},
 			_ => {
-				Err(CoreError::Deserialize_InvalidData_Algorithm_AesGcmIncrementingNonce_Version)
+				Err(DeserializationErrorInternal::InvalidData)
 			}
 		}
 	}
@@ -57,9 +57,9 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), SerializationErrorInternal> {
 		if buf.len() < self.buf_len() {
-			return Err(CoreError::Serialize_BufferTooShort_Algorithm_AesGcmIncrementingNonce);
+			return Err(SerializationErrorInternal::BufferTooShort);
 		};
 		match self {
 			AesGcmIncrementingNonceVersion::V0 { nonce, chunk_len } => {
@@ -69,7 +69,7 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 					buf.get_unchecked_mut(..AES_NONCE_LEN).copy_from_slice(nonce);
 					chunk_len.write_to_slice(
 						buf.get_unchecked_mut(AES_NONCE_LEN .. AES_NONCE_LEN + size_of::<ChunkLenType>())
-					).map_err(|_| CoreError::Serialize_SliceError_Algorithm)?;
+					).map_err(|_| SerializationErrorInternal::SliceError)?;
 				}
 
 				Ok(())
@@ -79,16 +79,16 @@ impl ByteSerializable for AesGcmIncrementingNonceVersion {
 }
 
 impl ByteSerializable for Algorithm {
-	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized {
+	fn from_source(src: &mut dyn Source<u8>) -> Result<Self, DeserializationErrorInternal> where Self: Sized {
 		let mut type_buf = [0u8; 1];
 		if let Err(_) = src.fill_buf(&mut type_buf) {
-			return Err(CoreError::Deserialize_InsufficientData_Algorithm_Type);
+			return Err(DeserializationErrorInternal::InsufficientData);
 		};
 		match unsafe { type_buf.get_unchecked(0) } {
 			0 => {
 				Ok(Algorithm::AesGcmIncrementingNonce(AesGcmIncrementingNonceVersion::from_source(src)?))
 			},
-			_ => Err(CoreError::Deserialize_InvalidData_Algorithm_Type)
+			_ => Err(DeserializationErrorInternal::InvalidData)
 		}
 	}
 
@@ -98,9 +98,9 @@ impl ByteSerializable for Algorithm {
 		}
 	}
 
-	fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError> {
+	fn into_buf(&self, buf: &mut [u8]) -> Result<(), SerializationErrorInternal> {
 		if buf.len() < self.buf_len() {
-			return Err(CoreError::Serialize_BufferTooShort_Algorithm);
+			return Err(SerializationErrorInternal::BufferTooShort);
 		};
 		match self {
 			Algorithm::AesGcmIncrementingNonce(inner) => {

@@ -1,6 +1,6 @@
 use std::{array::TryFromSliceError, cmp::{max, min}, fs::File, io::{Error, Read, Write}, slice::from_raw_parts_mut};
 
-use crate::CoreError;
+use crate::{DeserializationErrorInternal, SerializationErrorInternal};
 
 pub struct Range<T> where T: Ord + Copy {
 	pub min: T,
@@ -44,13 +44,13 @@ impl<'a, T> DrainingSlice<'a, T> where T: Copy {
 	}
 }
 
-pub trait ByteSerializable {
+pub(crate) trait ByteSerializable {
 	/// Constructs the struct from a Source<u8>, if possible. Will advance the source.
-    fn from_source(src: &mut dyn Source<u8>) -> Result<Self, CoreError> where Self: Sized;
+    fn from_source(src: &mut dyn Source<u8>) -> Result<Self, DeserializationErrorInternal> where Self: Sized;
 	/// The length a buffer (u8 slice) would have to have to be able to hold this struct.
 	fn buf_len(&self) -> usize;
 	/// Serializes the struct into a buffer. To see the length this buffer will have to have, see `buf_len()`.
-    fn into_buf(&self, buf: &mut [u8]) -> Result<(), CoreError>;
+    fn into_buf(&self, buf: &mut [u8]) -> Result<(), SerializationErrorInternal>;
 }
 
 /// Like an Iterator, except it can sometimes provide multiple values at once in a more efficient way.

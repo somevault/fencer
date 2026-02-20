@@ -77,100 +77,53 @@ enum FencerErrorCode {
     // I/O Errors
     InputFileMissing = 0x10,
     InputFileMaybeMissing = 0x11,
-    //InputFileMedadataError = 0x12,
+
     InputFileOpenError = 0x18,
-    //InputFileReadError = 0x19,
-    //InputFileIncompatibleVersion = 0x1a,
-    InputFileMissingKDF = 0x1b,
 
     OutputFileExists = 0x20,
     OutputFileMaybeExists = 0x21,
     OutputFileCreateError = 0x28,
     OutputFileWriteError = 0x29,
 
-    MetadataError = 0x30,
-    //MetadataSerializeError = 0x31,
+    // Hashing Errors - 0x3x 
+    ArgonParameterError = 0x30,
+    ArgonError = 0x31,
 
     // For clarity, do not use any exit codes also used by the BSD sysexits (0x40 - 0x4e)
 
-    ArgonParameterError = 0x50,
-    ArgonError = 0x5f,
-
-    // Miscellaneous - 0x6x
     // Do not use 0x65 (101), as it is the code returned when the program panics
-    RngError = 0x60,
-
-    //AesError = 0x6f,
 
     // Do not use 0x7e (126) - 0x9f (128 + 31), since those are somewhat standardized (https://tldp.org/LDP/abs/html/exitcodes.html)
 
-    // Maybe split (de)serialization errors into where they occurred?
-    // So "KDF" or "Checksum" instead of "HashFunction"
+    // Input file structure and deserialization Errors - 0xax, 0xbc
+    /** The error returned when a file specifies "None" as the KDF. A KDF is required. */ MissingKDF = 0xa0,
 
-    // Serialization Errors - 0xax
-    Serialization_SliceError_Metadata = 0xa0,
-    Serialization_SliceError_HashFunction = 0xa1,
-    Serialization_SliceError_Algorithm = 0xa2,
-    Serialization_BufferTooShort_HashFunction = 0xa3,
-    Serialization_BufferTooShort_Algorithm = 0xa4,
-    
-    // Deserialization Errors - 0xbx
-    Deserialization_InsufficientData_Metadata_Version = 0xb0,
-    Deserialization_InsufficientData_HashFunction_Type = 0xb1,
-    Deserialization_InsufficientData_HashFunction_Internal = 0xb2,
-    Deserialization_InsufficientData_Algorithm_Type = 0xb3,
-    Deserialization_InsufficientData_Algorithm_Internal = 0xb4,
+    Deserialization_SliceError = 0xb0,
+    Deserialization_InsufficientData_Metadata_Version = 0xb1,
+    Deserialization_InsufficientData_Checksum = 0xb2,
+    Deserialization_InsufficientData_KDF = 0xb3,
+    Deserialization_InsufficientData_Algorithm = 0xb4,
 
-    Deserialization_InvalidData_Metadata_IncompatibleVersion = 0xb8,
-    Deserialization_InvalidData_HashFunction_InvalidType = 0xb9,
-    Deserialization_InvalidData_Algorithm_InvalidType = 0xba,
+    Deserialization_InvalidData_Metadata_InputTooOld = 0xb8,
+    Deserialization_InvalidData_Metadata_InputTooNew = 0xb9,
+    Deserialization_InvalidData_Checksum = 0xba,
+    Deserialization_InvalidData_KDF = 0xbb,
+    Deserialization_InvalidData_Algorithm = 0xbc,
 
-    ThreadSpawn_Read = 0xc0,
-    ThreadSpawn_Process = 0xc1,
-    ThreadSpawn_Write = 0xc2,
-    InitialBufferSendError = 0xc3,
+    // Serialization Errors - 0xcx
+    /** I don't actually expect this error to ever occur. */ Serialization_SliceError = 0xc0,
+    /** This error also isn't expected to occur. */ Serialization_BufferTooShort = 0xc1,
+
+    // Threading Errors - 0xex
+    ThreadSpawn_Read = 0xe0,
+    ThreadSpawn_Process = 0xe1,
+    ThreadSpawn_Write = 0xe2,
+    InitialBufferSendError = 0xe3,
 
     // Miscellaneous - 0xfx
-    // Do not use 0xff (255)
-    InputTooOld = 0xf0,
-    InputTooNew = 0xf1,
+    RngError = 0xf0,
     NotImplemented = 0xfe
-}
-impl FencerErrorCode {
-    const fn from_core_error(e: CoreError) -> Self {
-        match e {
-            CoreError::Serialize_SliceError_Metadata => Self::Serialization_SliceError_Metadata,
-            CoreError::Serialize_SliceError_HashFunction => Self::Serialization_SliceError_HashFunction,
-            CoreError::Serialize_SliceError_Algorithm => Self::Serialization_SliceError_Algorithm,
-            CoreError::Serialize_BufferTooShort_HashFunction => Self::Serialization_BufferTooShort_HashFunction,
-            CoreError::Serialize_BufferTooShort_Algorithm => Self::Serialization_BufferTooShort_Algorithm,
-            CoreError::Deserialize_InsufficientData_Metadata_Version => Self::Deserialization_InsufficientData_Metadata_Version,
-            CoreError::Deserialize_InsufficientData_HashFunction_Type => Self::Deserialization_InsufficientData_HashFunction_Type,
-            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Params => Self::Deserialization_InsufficientData_HashFunction_Internal,
-            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Salt => Self::Deserialization_InsufficientData_HashFunction_Internal,
-            CoreError::Deserialize_InsufficientData_Algorithm_Type => Self::Deserialization_InsufficientData_Algorithm_Type,
-            CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Data => Self::Deserialization_InsufficientData_Algorithm_Internal,
-            CoreError::Deserialize_InvalidData_Metadata_IncompatibleVersion(program_version, data_version) => {
-                if program_version < data_version { Self::InputTooNew }
-                else if program_version > data_version { Self::InputTooOld }
-                else { panic!("Returned incompatible version error, but the versions of the program and the data do match!") }
-            },
-            CoreError::Deserialize_InvalidData_HashFunction_Type => Self::Deserialization_InvalidData_HashFunction_InvalidType,
-            CoreError::Deserialize_InvalidData_Algorithm_Type => Self::Deserialization_InvalidData_Algorithm_InvalidType,
-            CoreError::Serialize_SliceError_HashFunction_Argon2id => todo!(),
-            CoreError::Serialize_BufferTooShort_HashFunction_Argon2id => todo!(),
-            CoreError::Serialize_BufferTooShort_Algorithm_AesGcmIncrementingNonce => todo!(),
-            CoreError::Deserialize_SliceError_HashFunction_Argon2id => todo!(),
-            CoreError::Deserialize_SliceError_Algorithm_AesGcmIncrementingNonce => todo!(),
-            CoreError::Deserialize_InsufficientData_HashFunction_Argon2id_Version => todo!(),
-            CoreError::Deserialize_InsufficientData_Algorithm_AesGcmIncrementingNonce_Version => todo!(),
-            CoreError::Deserialize_InvalidData_HashFunction_Argon2id_Version => todo!(),
-            CoreError::Deserialize_InvalidData_Algorithm_AesGcmIncrementingNonce_Version => todo!(),
-            CoreError::Hashing_None => todo!(),
-            CoreError::Hashing_Argon2id_Params => todo!(),
-            CoreError::Hashing_Argon2id_Hashing => todo!(),
-        }
-    }
+    // Do not use 0xff (255)
 }
 
 fn main() -> ExitCode {
@@ -245,7 +198,15 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
 
             let metadata_data = metadata.to_buf().map_err(|e| {
                 eprintln!("Error serializing metadata (this should not happen).");
-                FencerErrorCode::from_core_error(e)
+                match e {
+                    SerializationError::SliceError_Metadata => FencerErrorCode::Serialization_SliceError,
+                    SerializationError::SliceError_Checksum => FencerErrorCode::Serialization_SliceError,
+                    SerializationError::SliceError_KDF => FencerErrorCode::Serialization_SliceError,
+                    SerializationError::SliceError_Algorithm => FencerErrorCode::Serialization_SliceError,
+                    SerializationError::BufferTooShort_Checksum => FencerErrorCode::Serialization_BufferTooShort,
+                    SerializationError::BufferTooShort_KDF => FencerErrorCode::Serialization_BufferTooShort,
+                    SerializationError::BufferTooShort_Algorithm => FencerErrorCode::Serialization_BufferTooShort,
+                }
             })?;
 
             output_stream.write(metadata_data.as_ref()).map_err(|e| {
@@ -279,9 +240,26 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             })?;
 
             let metadata = Metadata::from_source(&mut input_stream).map_err(|e| {
-                let e = FencerErrorCode::from_core_error(e);
-                eprintln!("Error constructing metadata: {:?}", e);
-                e
+                eprintln!("Error constructing metadata.");
+                match e {
+                    DeserializationError::SliceError_Checksum => FencerErrorCode::Deserialization_SliceError,
+                    DeserializationError::SliceError_KDF => FencerErrorCode::Deserialization_SliceError,
+                    DeserializationError::SliceError_Algorithm => FencerErrorCode::Deserialization_SliceError,
+                    DeserializationError::InsufficientData_Metadata_Version => FencerErrorCode::Deserialization_InsufficientData_Metadata_Version,
+                    DeserializationError::InsufficientData_Checksum => FencerErrorCode::Deserialization_InsufficientData_Checksum,
+                    DeserializationError::InsufficientData_KDF => FencerErrorCode::Deserialization_InsufficientData_KDF,
+                    DeserializationError::InsufficientData_Algorithm => FencerErrorCode::Deserialization_InsufficientData_Algorithm,
+                    DeserializationError::InvalidData_Metadata_IncompatibleVersion(prog_ver, data_ver) => {
+                        if prog_ver < data_ver { FencerErrorCode::Deserialization_InvalidData_Metadata_InputTooNew }
+                        else if prog_ver > data_ver { FencerErrorCode::Deserialization_InvalidData_Metadata_InputTooOld }
+                        else { panic!("FencerCore returned an IncompatibleVersion error, \
+                            but the version of the data to be decrypted does match the version of the program! \n\
+                            This is not expected to happen; if it does, there is a bug in the program.") }
+                    },
+                    DeserializationError::InvalidData_Checksum => FencerErrorCode::Deserialization_InvalidData_Checksum,
+                    DeserializationError::InvalidData_KDF => FencerErrorCode::Deserialization_InvalidData_KDF,
+                    DeserializationError::InvalidData_Algorithm => FencerErrorCode::Deserialization_InvalidData_Algorithm,
+                }
             })?;
 
             let output_stream = File::create(&output_file).map_err(|e| {
@@ -300,7 +278,13 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                     }
 
                     let mut key = [0u8; 32]; // Unnecessary write
-                    kdf.hash(args.key.as_bytes(), key.as_mut()).unwrap();
+                    kdf.hash(args.key.as_bytes(), key.as_mut()).map_err(|e| {
+                        match e {
+                            HashingError::CalledOnNone => FencerErrorCode::MissingKDF,
+                            HashingError::Argon2id_Params => FencerErrorCode::ArgonParameterError,
+                            HashingError::Argon2id_Hashing => FencerErrorCode::ArgonError,
+                        }
+                    })?;
                     
                     run_ouroboros::<false, 32>(
                         args.buf_count,
