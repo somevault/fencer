@@ -22,7 +22,7 @@ Either way, fencer aims to be a minimalistic and performant, yet adaptable and b
 - `fencer decrypt -i file.txt.fenc -k password123 -o decrypted.txt`
 
 ### Options
-- **`--key` / `-k`**: The verbatim password to encrypt/decrypt your file.
+- **`--key` / `-k` (optional)**: The verbatim password to encrypt/decrypt your file. If absent, the program will interactively ask for it (recommended to avoid accidentally saving the password to your bash history).
 - **`--input-file` / `-i`**: The path to the file to be encrypted/decrypted.
 - **`--output-file` / `-o` (optional)**: The path to the output file. If absent, a default value will be used instead.
 - **`--force`**: If present, the output file will be overwritten if it exists. If absent, the program will instead terminate.
@@ -114,6 +114,7 @@ Hex | Dec | Short name | Description
 0xe3 | 227 | Initial Buffer Send Error | An error occurred trying to send the initial buffers into the thread-loop from the main thread.
 0xef | 239 | Thread Communication Error | One of the threads failed to send or receive buffers for an unspecified reason.
 0xf0 | 240 | Rng Error | An error occurred trying to get random data.
+0xfd | 253 | CLI Input Error | An error occurred trying to read data from the interactive command line.
 0xfe | 254 | Not Yet Implemented | Some functionality has been demanded that is not yet implemented.
 
 ## Planned features

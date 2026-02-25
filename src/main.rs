@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Write, path::Path, process::ExitCode};
+use std::{fs::{self, File}, io::{Write, stdin}, path::Path, process::ExitCode};
 
 use argon2::{Argon2, Params, Algorithm::Argon2id};
 use clap::{Parser, Subcommand};
@@ -29,7 +29,7 @@ struct Args {
 
     /// Password with which to encrypt/decrypt the file
     #[arg(global=true, short, long, required=false)]
-    key: String,
+    key: Option<String>,
 
     /// Total number of buffers passed between the threads.
     #[arg(global=true, long, required=false, default_value_t=constants::DEFAULT_BUF_COUNT)]
@@ -74,7 +74,7 @@ enum FencerErrorCode {
     // 0 - Success
     // 2 - clap error
 
-    // I/O Errors
+    // File I/O Errors
     InputFileMissing = 0x10,
     InputFileMaybeMissing = 0x11,
 
@@ -131,6 +131,7 @@ enum FencerErrorCode {
 
     // Miscellaneous - 0xfx
     RngError = 0xf0,
+    CliInputError = 0xfd,
     NotImplemented = 0xfe
     // Do not use 0xff (255)
 }
@@ -149,6 +150,19 @@ fn main() -> ExitCode {
 // We can't return a Result<(), FencerErrorCode> from main() since that wouldn't let us control the exit code of the program as a whole:
 // It would return the same exit code (1) in case of an error, regardless of error's type.
 fn run(args: Args) -> Result<(), FencerErrorCode> {
+    let key = if let None = args.key {
+        eprintln!("Enter password:");
+        let mut buffer = String::new();
+        stdin().read_line(&mut buffer).map_err(|e| {
+            eprintln!("Failed to read CLI input: {}", e.to_string());
+            FencerErrorCode::CliInputError
+        })?;
+        buffer
+    } else {
+        unsafe { args.key.unwrap_unchecked() }
+    };
+    let key = key.trim_end().as_bytes();
+
     match args.command {
         Commands::Encrypt {
             salt_length,
@@ -165,12 +179,12 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             };
 
             let mut argon2id_salt = vec![0u8; salt_length as usize].into_boxed_slice();
-            let mut argon_output = [0u8; 32];
+            let mut hashed_key = [0u8; 32];
 
             gen_argon2id_key_with_random_salt(
                 memory_cost, time_cost, parallelism_cost,
-                args.key.as_bytes(),
-                argon2id_salt.as_mut(), &mut argon_output
+                key,
+                argon2id_salt.as_mut(), &mut hashed_key
             )?;
 
             let mut nonce = [0u8; 12];
@@ -226,7 +240,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             run_ouroboros::<true, 32>(
                 args.buf_count,
                 input_stream, output_stream,
-                algo, Box::new(argon_output) // This is inefficient, but is going to be changed anyways
+                algo, Box::new(hashed_key) // This is inefficient, but is going to be changed anyways
             )?;
 
             Ok(())
@@ -286,8 +300,8 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                         },
                     }
 
-                    let mut key = [0u8; 32]; // Unnecessary write
-                    kdf.hash(args.key.as_bytes(), key.as_mut()).map_err(|e| {
+                    let mut hashed_key = [0u8; 32]; // Unnecessary write
+                    kdf.hash(key, hashed_key.as_mut()).map_err(|e| {
                         match e {
                             HashingError::CalledOnNone => FencerErrorCode::MissingKDF,
                             HashingError::Argon2id_Params => FencerErrorCode::ArgonParameterError,
@@ -298,7 +312,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
                     run_ouroboros::<false, 32>(
                         args.buf_count,
                         input_stream, output_stream,
-                        algorithm, Box::new(key) // This is inefficient, but is going to be changed anyways
+                        algorithm, Box::new(hashed_key) // This is inefficient, but is going to be changed anyways
                     )?;
 
                 }
@@ -409,7 +423,7 @@ mod tests {
             input_file: in_path.to_str().unwrap().to_owned(),
             output_file: Some(encrypted_path.to_str().unwrap().to_owned()),
             force: false,
-            key: TEST_PASSWORD.to_owned(),
+            key: Some(TEST_PASSWORD.to_owned()),
             buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Encrypt {
                 salt_length: constants::DEFAULT_ARGON_SALT_LENGTH,
@@ -427,7 +441,7 @@ mod tests {
             input_file: encrypted_path.to_str().unwrap().to_owned(),
             output_file: Some(decrypted_path.to_str().unwrap().to_owned()),
             force: false,
-            key: TEST_PASSWORD.to_owned(),
+            key: Some(TEST_PASSWORD.to_owned()),
             buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Decrypt {}
         }) {
