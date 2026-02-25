@@ -79,6 +79,8 @@ enum FencerErrorCode {
     InputFileMaybeMissing = 0x11,
 
     InputFileOpenError = 0x18,
+    InputFileReadError = 0x19,
+    /** Should not happen */ InputFileRead_Overread = 0x1a,
 
     OutputFileExists = 0x20,
     OutputFileMaybeExists = 0x21,
@@ -91,6 +93,11 @@ enum FencerErrorCode {
 
     // For clarity, do not use any exit codes also used by the BSD sysexits (0x40 - 0x4e)
 
+    // Processing Errors - 0x5x
+    /** Not expected to occur */ Processing_InvalidParameters = 0x50,
+    /** Returned when encryption/decryption fails for an unspecified reason, perhaps because the key is incorrect. */
+    ProcessingError = 0x5f,
+
     // Do not use 0x65 (101), as it is the code returned when the program panics
 
     // Do not use 0x7e (126) - 0x9f (128 + 31), since those are somewhat standardized (https://tldp.org/LDP/abs/html/exitcodes.html)
@@ -98,7 +105,7 @@ enum FencerErrorCode {
     // Input file structure and deserialization Errors - 0xax, 0xbc
     /** The error returned when a file specifies "None" as the KDF. A KDF is required. */ MissingKDF = 0xa0,
 
-    Deserialization_SliceError = 0xb0,
+    /** Not expected to occur */ Deserialization_SliceError = 0xb0,
     Deserialization_InsufficientData_Metadata_Version = 0xb1,
     Deserialization_InsufficientData_Checksum = 0xb2,
     Deserialization_InsufficientData_KDF = 0xb3,
@@ -119,6 +126,8 @@ enum FencerErrorCode {
     ThreadSpawn_Process = 0xe1,
     ThreadSpawn_Write = 0xe2,
     InitialBufferSendError = 0xe3,
+
+    ThreadCommunicationError = 0xef,
 
     // Miscellaneous - 0xfx
     RngError = 0xf0,

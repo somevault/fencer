@@ -66,23 +66,33 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 
 					read_handle.join().expect("Reading thread should not panic.").map_err(|e| {
 						match e {
-							ReadingLoopError::BufSend => todo!(),
-							ReadingLoopError::BufRecv => todo!(),
-							ReadingLoopError::FileReadError => todo!(),
-							ReadingLoopError::Overread => todo!(),
+							ReadingLoopError::BufSend => FencerErrorCode::ThreadCommunicationError,
+							ReadingLoopError::BufRecv => FencerErrorCode::ThreadCommunicationError,
+							ReadingLoopError::FileReadError => FencerErrorCode::InputFileReadError,
+							ReadingLoopError::Overread => FencerErrorCode::InputFileRead_Overread,
 						}
-					});
+					})?;
 					proc_handle.join().expect("Encryption thread should not panic.").map_err(|e| {
 						match e {
-							AesGcmIncrementingNonceError::IncorrectKeyLength => todo!(),
-							AesGcmIncrementingNonceError::ProcessingError => todo!(),
+							AesGcmIncrementingNonceError::IncorrectKeyLength => {
+								eprintln!("The key provided to AES-GCM does not have the required length.");
+								FencerErrorCode::Processing_InvalidParameters
+							},
+							AesGcmIncrementingNonceError::ProcessingError => {
+								if ENCRYPT {
+									eprintln!("Encryption failed for an unknown reason.");
+								} else {
+									eprintln!("Decryption failed for an unknown reason. Is the key correct?");
+								}
+								FencerErrorCode::ProcessingError
+							}
 						}
-					});
+					})?;
 					write_handle.join().expect("Writing thread should not panic.").map_err(|e| {
 						match e {
-							WritingLoopError::FileWriteError => todo!(),
+							WritingLoopError::FileWriteError => FencerErrorCode::OutputFileWriteError
 						}
-					});
+					})?;
 				}
 			}
 		}
