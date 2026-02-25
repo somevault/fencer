@@ -19,7 +19,7 @@ struct Args {
     #[arg(global=true, short, long, required=false, value_hint=clap::ValueHint::FilePath)] // Global arguments mustn't be required
     input_file: String,
 
-    /// Path to the output location
+    /// Path to the output location. If not provided, a default value based on the input file will be used.
     #[arg(global=true, short, long, required=false)]
     output_file: Option<String>,
 
@@ -31,7 +31,7 @@ struct Args {
     #[arg(global=true, short, long, required=false)]
     key: String,
 
-    /// Total number of buffers passed between the threads. Default: 16.
+    /// Total number of buffers passed between the threads.
     #[arg(global=true, long, required=false, default_value_t=constants::DEFAULT_BUF_COUNT)]
     buf_count: constants::BufCountType,
 
@@ -48,18 +48,18 @@ enum Commands {
         salt_length: ArgonSaltLenType,
 
         /// Memory cost for Argon2
-        #[arg(short, long)]
-        memory_cost: Option<u32>,
+        #[arg(short, long, default_value_t = argon2::Params::DEFAULT_M_COST)]
+        memory_cost: u32,
 
         /// Time cost / number of iterations for Argon2
-        #[arg(short, long)]
-        time_cost: Option<u32>,
+        #[arg(short, long, default_value_t = argon2::Params::DEFAULT_T_COST)]
+        time_cost: u32,
 
         /// Level of parallelism for Argon2
-        #[arg(short, long)]
-        paralellism_cost: Option<u32>,
+        #[arg(short, long, default_value_t = argon2::Params::DEFAULT_P_COST)]
+        paralellism_cost: u32,
 
-        /// Length (in bytes) of the blocks that are encrypted / decrypted at once.
+        /// Length (in bytes) of the blocks that are encrypted / decrypted at once
         #[arg(short, long, default_value_t = constants::DEFAULT_CHUNK_LENGTH)]
         chunk_length: constants::ChunkLenType,
     },
@@ -152,7 +152,7 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
     match args.command {
         Commands::Encrypt {
             salt_length,
-            memory_cost, time_cost, paralellism_cost, chunk_length
+            memory_cost, time_cost, paralellism_cost: parallelism_cost, chunk_length
         } => {
             let output_file = handle_io_paths_enc(&args.input_file, args.output_file, args.force)?;
 
@@ -167,8 +167,8 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             let mut argon2id_salt = vec![0u8; salt_length as usize].into_boxed_slice();
             let mut argon_output = [0u8; 32];
 
-            let (m_cost, t_cost, p_cost) = gen_argon2id_key_with_random_salt(
-                memory_cost, time_cost, paralellism_cost,
+            gen_argon2id_key_with_random_salt(
+                memory_cost, time_cost, parallelism_cost,
                 args.key.as_bytes(),
                 argon2id_salt.as_mut(), &mut argon_output
             )?;
@@ -187,9 +187,9 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
             let metadata = Metadata::V0 {
                 confirmation: HashFunction::None,
                 kdf: HashFunction::Argon2id (Argon2idVersion::V0{
-                    m_cost: m_cost,
-                    t_cost: t_cost,
-                    p_cost: p_cost,
+                    m_cost: memory_cost,
+                    t_cost: time_cost,
+                    p_cost: parallelism_cost,
                     salt: argon2id_salt
                 }),
                 algorithm: algo.clone()
@@ -311,15 +311,9 @@ fn run(args: Args) -> Result<(), FencerErrorCode> {
 
 /// Writes the generated key into output_buf and returns the normalized m_cost, t_cost and p_cost
 fn gen_argon2id_key_with_random_salt(
-    m_cost: Option<u32>, t_cost: Option<u32>, p_cost: Option<u32>,
+    m_cost: u32, t_cost: u32, p_cost: u32,
     original_key: &[u8], salt_buf: &mut [u8], output_buf: &mut [u8]
-) -> Result<(u32, u32, u32), FencerErrorCode> {
-    let default_params = &Params::default();
-
-    let m_cost = m_cost.unwrap_or_else(|| default_params.m_cost());
-    let t_cost = t_cost.unwrap_or_else(|| default_params.t_cost());
-    let p_cost = p_cost.unwrap_or_else(|| default_params.p_cost());
-
+) -> Result<(), FencerErrorCode> {
     let params = Params::new(m_cost, t_cost, p_cost, Some(output_buf.len()))
         .map_err(|e| {
             eprintln!("Could not instantiate this combination of Argon2 parameters: {}", e.to_string());
@@ -338,7 +332,7 @@ fn gen_argon2id_key_with_random_salt(
         return Err(FencerErrorCode::ArgonError);
     }
 
-    return Ok((m_cost, t_cost, p_cost));
+    Ok(())
 }
 
 /// Returns the name of the output file
@@ -419,9 +413,9 @@ mod tests {
             buf_count: constants::DEFAULT_BUF_COUNT,
             command: Commands::Encrypt {
                 salt_length: constants::DEFAULT_ARGON_SALT_LENGTH,
-                memory_cost: None,
-                time_cost: None,
-                paralellism_cost: None,
+                memory_cost: argon2::Params::DEFAULT_M_COST,
+                time_cost: argon2::Params::DEFAULT_T_COST,
+                paralellism_cost: argon2::Params::DEFAULT_P_COST,
                 chunk_length: constants::DEFAULT_CHUNK_LENGTH
             }
         }) {
