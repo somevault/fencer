@@ -4,7 +4,7 @@ use argon2::{Argon2, Params, Algorithm::Argon2id};
 use clap::{Parser, Subcommand};
 use rand_core::{OsRng, TryRngCore};
 
-use fencer_core::*;
+use encore::*;
 
 use crate::{constants::ArgonSaltLenType, utils::*};
 

@@ -1,6 +1,6 @@
 use std::{cmp::min, fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
 
-use fencer_core::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
+use encore::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
 
 use crate::{FencerErrorCode, constants::{BufCountType, ChunkLenType}};
 
@@ -15,7 +15,7 @@ pub fn run_ouroboros<const ENCRYPT: bool, const KEY_SIZE: usize>(
 	match algorithm {
 		Algorithm::AesGcmIncrementingNonce(algo_version_data) => {
 			match algo_version_data {
-				fencer_core::AesGcmIncrementingNonceVersion::V0 { nonce: _, chunk_len } => {
+				encore::AesGcmIncrementingNonceVersion::V0 { nonce: _, chunk_len } => {
 					let buf_count = clamp_buf_count(buf_count, chunk_len, &in_stream)
                         .unwrap_or(buf_count);
 
