@@ -113,7 +113,7 @@ impl HashFunction {
 
 	// We don't need to calculate the length of the key / salt because that
 	// can be handled in the corresponding ByteSerializable impl
-	pub const fn output_length_range(&self) -> Range<HashFuncOutputLenType> {
+	pub(crate) const fn output_length_range(&self) -> Range<HashFuncOutputLenType> {
 		match self {
 			HashFunction::None => Range { min: 0, max: 0 },
 			HashFunction::Argon2id(version) => {

@@ -1,6 +1,6 @@
-use std::{cmp::min, fs::File, io::Write, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
+use std::{cmp::min, fs::File, io::Write, slice::from_raw_parts_mut, sync::mpsc::{self, Receiver, SyncSender}, thread::Builder};
 
-use encore::{AesGcmIncrementingNonceError, Algorithm, processing_loop, truncate_box};
+use encore::{AesGcmIncrementingNonceError, Algorithm, processing_loop};
 
 use crate::{FencerErrorCode, constants::{BufCountType, ChunkLenType}};
 
@@ -238,4 +238,12 @@ fn clamp_buf_count(buf_count: BufCountType, chunk_len: ChunkLenType, input_strea
     if file_len % chunk_len != 0 { max_bufs_needed += 1; }
 
     Ok(min(max_bufs_needed as BufCountType, buf_count))
+}
+
+fn truncate_box<T>(original: Box<[T]>, splindex: usize) -> Box<[T]> {
+    let ptr = Box::into_raw(original) as *mut T;
+    unsafe {
+        let slice = from_raw_parts_mut(ptr, splindex);
+        Box::from_raw(slice)
+    }
 }
